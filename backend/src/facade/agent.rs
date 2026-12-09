@@ -138,7 +138,7 @@ impl Agent {
             };
         let history = History::new(chat_store.clone(), settings_store.clone(), plugins, memory_store.clone());
         let model = ModelCall::new(providers.clone(), launch, context_length);
-        let context = ContextReader::new(chat_store.clone(), tool_selection.clone(), tools.clone(), history.clone(), model.clone());
+        let context = ContextReader::new(chat_store.clone(), tool_selection.clone(), tools.clone(), history.clone(), model.clone(), settings_store.clone());
         let compaction = Compaction::new(
             chat_store.clone(),
             tool_selection.clone(),

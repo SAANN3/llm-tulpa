@@ -7,6 +7,7 @@ import {TypewriterLabel} from '../components/typewriter-label.tsx'
 import {useSettings} from '../context/use-settings.ts'
 import {useDocumentTitle} from '../hooks/use-document-title.ts'
 import {useGoBack} from '../hooks/use-go-back.ts'
+import {parseFold} from '../utils/parse-fold.ts'
 import {parseMaxTurnSteps} from '../utils/parse-max-turn-steps.ts'
 import {validateTimezone} from '../utils/validate-timezone.ts'
 import {AppearanceTab} from './settings/appearance-tab.tsx'
@@ -55,7 +56,8 @@ const Settings = () => {
 
     const tz = validateTimezone(draft.timezoneText)
     const steps = parseMaxTurnSteps(draft.maxTurnStepsText)
-    const saveDisabled = draft.name.trim().length === 0 || !tz.valid || !steps.valid
+    const fold = parseFold(draft.foldMode, draft.foldPercentText, draft.foldTokensText)
+    const saveDisabled = draft.name.trim().length === 0 || !tz.valid || !steps.valid || !fold.valid
 
     const onSave = async () => {
         if (saveDisabled) return
@@ -67,6 +69,9 @@ const Settings = () => {
             trim_old_thinking: draft.trimOldThinking,
             suggest_next: draft.suggestNext,
             max_turn_steps: steps.value,
+            fold_mode: draft.foldMode,
+            fold_fraction: fold.fraction,
+            fold_tokens: fold.tokens,
             memory_enabled: draft.memoryEnabled,
             memory_max_entries: draft.memoryMaxEntries,
             memory_slice_chars: draft.memorySliceChars,

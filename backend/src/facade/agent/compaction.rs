@@ -119,8 +119,22 @@ pub(super) struct Compaction {
 
 impl Compaction {
     /// How big the prompt may grow in a `context`-token window before the chat is folded.
-    pub(super) fn trigger_tokens(context: u64) -> u64 {
-        (context as f64 * TRIGGER_FRACTION) as u64
+    /// `fraction` is a share of the window (0.70 of 100k is 70k). `tokens` is counted back from the
+    /// end of the window (31k on a 100k window folds at 69k).
+    pub(super) fn trigger_tokens(context: u64, mode: &str, fraction: f64, fixed: i32) -> u64 {
+        let window = context.max(1);
+        let raw = if mode == "tokens" {
+            window.saturating_sub(fixed.max(0) as u64)
+        } else {
+            (window as f64 * fraction.clamp(0.10, 0.95)) as u64
+        };
+        raw.clamp(1, window)
+    }
+
+    /// Characters of recent history a fold leaves, scaled from the trigger the same way the old
+    /// 70% rule scaled them from the window: the tail stays under the trigger.
+    fn keep_chars(trigger: u64) -> usize {
+        (trigger as f64 * KEEP_CHARS_PER_TOKEN / TRIGGER_FRACTION) as usize
     }
 
     pub(super) fn new(
@@ -164,7 +178,11 @@ impl Compaction {
             Ok(context) => context,
             Err(_) => return,
         };
-        let trigger_tokens = Self::trigger_tokens(context);
+        let fold = self.settings_store.settings(chat.user_id).await.ok();
+        let trigger_tokens = match &fold {
+            Some(settings) => Self::trigger_tokens(context, &settings.fold_mode, settings.fold_fraction, settings.fold_tokens),
+            None => Self::trigger_tokens(context, "fraction", TRIGGER_FRACTION, 0),
+        };
         if prompt_eval_count.unwrap_or(0) < trigger_tokens {
             return;
         }
@@ -183,9 +201,9 @@ impl Compaction {
         let (status, detail) = match live {
             Some(live) => tokio::select! {
                 _ = live.stopped() => (CompactionStatus::Stopped, Some("the run was stopped".to_string())),
-                result = self.compact_attempt(chat_id, context, prompt_eval_count, think, Some(live)) => result,
+                result = self.compact_attempt(chat_id, context, trigger_tokens, prompt_eval_count, think, Some(live)) => result,
             },
-            None => self.compact_attempt(chat_id, context, prompt_eval_count, think, None).await,
+            None => self.compact_attempt(chat_id, context, trigger_tokens, prompt_eval_count, think, None).await,
         };
         if self.plugin_events.has_subscribers(PluginEventKind::CompactionFinished).await {
             let state = self.chat_store.chat(chat_id).await.unwrap_or(chat);
@@ -195,8 +213,7 @@ impl Compaction {
         }
     }
 
-    async fn compact_attempt(&self, chat_id: i64, context: u64, prompt_eval_count: Option<u64>, think: Option<ThinkChoice>, live: Option<&Live>) -> (CompactionStatus, Option<String>) {
-        let trigger_tokens = Self::trigger_tokens(context);
+    async fn compact_attempt(&self, chat_id: i64, context: u64, trigger_tokens: u64, prompt_eval_count: Option<u64>, think: Option<ThinkChoice>, live: Option<&Live>) -> (CompactionStatus, Option<String>) {
         tracing::info!(
             chat_id,
             prompt_eval_count,
@@ -221,7 +238,7 @@ impl Compaction {
                 match self.chat_store.set_context_boundaries(chat_id, plan.cleared_up_to, plan.thinking_trimmed_up_to).await {
                     Ok(()) => {
                         let estimated = prompt_eval_count.unwrap_or(0).saturating_sub(clearing::estimate_tokens(freed_chars));
-                        let target = (context as f64 * CLEARED_ENOUGH_FRACTION) as u64;
+                        let target = (trigger_tokens as f64 * CLEARED_ENOUGH_FRACTION / TRIGGER_FRACTION) as u64;
                         if estimated < target {
                             tracing::info!(chat_id, freed_chars, estimated, "old tool results cleared, no fold needed");
                             if let Some(report) = report {
@@ -241,7 +258,7 @@ impl Compaction {
             ),
         }
 
-        match self.compact(chat_id, (context as f64 * KEEP_CHARS_PER_TOKEN) as usize, notes_saved, think, prompt_eval_count, report).await {
+        match self.compact(chat_id, Self::keep_chars(trigger_tokens), notes_saved, think, prompt_eval_count, report).await {
             Ok(changed) => {
                 self.backoff.lock().unwrap().remove(&chat_id);
                 (if changed { CompactionStatus::Completed } else { CompactionStatus::Skipped }, None)

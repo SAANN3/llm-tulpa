@@ -9,6 +9,7 @@ import {useModelsData} from '../hooks/use-models-data.ts'
 import {useThinkingDefaults} from '../hooks/use-thinking-defaults.ts'
 import {getThinkingCapability} from '../api/llm/thinking-capability.ts'
 import {offeredLevels} from '../utils/thinking-level.ts'
+import {parseFold} from '../utils/parse-fold.ts'
 import {parseMaxTurnSteps} from '../utils/parse-max-turn-steps.ts'
 import {validateTimezone} from '../utils/validate-timezone.ts'
 import {PasswordInput} from './password-input.tsx'
@@ -270,6 +271,37 @@ export interface MaxTurnStepsFieldProps {
 }
 
 /** How many model calls one turn may make before it is stopped and the model is asked to wrap up */
+const FOLD_PERCENT = 'Percentage of the window'
+const FOLD_TOKENS = 'Fixed token count'
+
+export interface FoldFieldProps {
+    mode: 'fraction' | 'tokens'
+    percentText: string
+    tokensText: string
+    onMode: (mode: 'fraction' | 'tokens') => void
+    onPercent: (text: string) => void
+    onTokens: (text: string) => void
+}
+
+/** Where a chat is summarized. Saved with the Behaviour tab's Save. */
+export const FoldField = ({mode, percentText, tokensText, onMode, onPercent, onTokens}: FoldFieldProps) => {
+    const parsed = parseFold(mode, percentText, tokensText)
+    const help = !parsed.valid
+        ? (mode === 'fraction' ? 'A whole number from 10 to 95.' : 'A whole number from 1,024 to 2,000,000.')
+        : 'Once the prompt reaches this, older messages are replaced by a summary. A percentage is how full the window is. A token count is kept free at the end: 31,000 on a 100,000 window summarizes at 69,000.'
+    return (
+        <SettingsRow label="Summarize at" accent={!parsed.valid} help={help} stack>
+            <Div className="field__control">
+                <Select values={[FOLD_PERCENT, FOLD_TOKENS]} selected={mode === 'tokens' ? FOLD_TOKENS : FOLD_PERCENT}
+                        onChosen={(value) => onMode(value === FOLD_TOKENS ? 'tokens' : 'fraction')}/>
+                <Input className="settings-row__number" text={mode === 'tokens' ? tokensText : percentText}
+                       onChanged={mode === 'tokens' ? onTokens : onPercent}
+                       placeholder={mode === 'tokens' ? '30000' : '70'}/>
+            </Div>
+        </SettingsRow>
+    )
+}
+
 export const MaxTurnStepsField = ({text, onChanged}: MaxTurnStepsFieldProps) => {
     const parsed = parseMaxTurnSteps(text)
     return (

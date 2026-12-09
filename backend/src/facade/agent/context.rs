@@ -12,6 +12,7 @@ use super::turn::Turn;
 use crate::services::chat_store::{ChatCounts, ChatStore};
 use crate::services::error::ErrorService;
 use crate::services::llm::{estimated_prompt_tokens, tool_definitions, ChatMessage};
+use crate::services::settings_store::SettingsStore;
 use crate::services::tool_selection_store::ToolSelectionStore;
 use crate::services::tools::ToolService;
 use crate::tools::base::Tool;
@@ -68,11 +69,19 @@ pub(super) struct ContextReader {
     tools: Arc<ToolService>,
     history: History,
     model: ModelCall,
+    settings_store: Arc<SettingsStore>,
 }
 
 impl ContextReader {
-    pub(super) fn new(chat_store: Arc<ChatStore>, tool_selection: Arc<ToolSelectionStore>, tools: Arc<ToolService>, history: History, model: ModelCall) -> Self {
-        Self { chat_store, tool_selection, tools, history, model }
+    pub(super) fn new(
+        chat_store: Arc<ChatStore>,
+        tool_selection: Arc<ToolSelectionStore>,
+        tools: Arc<ToolService>,
+        history: History,
+        model: ModelCall,
+        settings_store: Arc<SettingsStore>,
+    ) -> Self {
+        Self { chat_store, tool_selection, tools, history, model, settings_store }
     }
 
     pub(super) async fn breakdown(&self, chat_id: i64) -> Result<ContextBreakdown, ErrorService> {
@@ -123,9 +132,14 @@ impl ContextReader {
         }
         let used = measured.unwrap_or_else(|| parts.iter().map(|p| p.tokens).sum());
         let context_length = self.model.context_of(&chat).await?;
+        let fold = self.settings_store.settings(chat.user_id).await.ok();
+        let fold_at = match &fold {
+            Some(settings) => Compaction::trigger_tokens(context_length, &settings.fold_mode, settings.fold_fraction, settings.fold_tokens),
+            None => Compaction::trigger_tokens(context_length, "fraction", 0.70, 0),
+        };
         Ok(ContextBreakdown {
             context_length,
-            fold_at: Compaction::trigger_tokens(context_length),
+            fold_at,
             measured: measured.is_some(),
             used,
             parts,

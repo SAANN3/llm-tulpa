@@ -12,6 +12,8 @@ import {getFolders} from '../api/folders/get'
 import {formatTokenCount} from '../utils/format.ts'
 import {AssignFolderPopup} from './popups/assign-folder-popup.tsx'
 import {ConfirmPopup} from './popups/base/confirm-popup.tsx'
+import {useSettings} from '../context/use-settings.ts'
+import {foldAtTokens} from '../utils/parse-fold.ts'
 import {ContextMenu, type ContextMenuItem} from './popups/base/context-menu.tsx'
 import {ExportChatPopup} from './popups/export-chat-popup.tsx'
 import {InputPopup} from './popups/base/input-popup.tsx'
@@ -52,6 +54,10 @@ export const ChatHeader = ({
     hasActiveHighlight,
     onClearHighlight,
 }: ChatHeaderProps) => {
+    const {settings} = useSettings()
+    const foldAt = settings && contextMax != null
+        ? foldAtTokens(settings.fold_mode, settings.fold_fraction, settings.fold_tokens, contextMax)
+        : null
     const navigate = useNavigate()
     const [folderOpen, setFolderOpen] = useState(false)
     const [searchOpen, setSearchOpen] = useState(false)
@@ -140,6 +146,10 @@ export const ChatHeader = ({
                     <Div className="chat-header__context-bar">
                         <Div className="chat-header__context-fill"
                              style={{width: `${contextUsed != null ? Math.min(100, (contextUsed / contextMax) * 100) : 0}%`}}/>
+                        {foldAt != null ? (
+                            <b className="chat-header__fold-mark" style={{left: `${(foldAt / contextMax) * 100}%`}}
+                               title={`Summarizes past ${formatTokenCount(foldAt)}`}/>
+                        ) : null}
                     </Div>
                 </Div>
             ) : null}

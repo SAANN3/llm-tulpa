@@ -110,9 +110,19 @@
 }
 
 .chat-header__context-bar {
+  position: relative;
   height: 3px;
   background: var(--color-border);
-  overflow: hidden;
+  overflow: visible;
+}
+
+.chat-header__fold-mark {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 0;
+  border-left: 2px solid currentColor;
+  opacity: 0.85;
 }
 
 .chat-header__context-fill {

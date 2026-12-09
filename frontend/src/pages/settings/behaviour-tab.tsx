@@ -1,6 +1,6 @@
 import {useNavigate} from 'react-router-dom'
 import {Button} from '../../components/primitives'
-import {AutoConfirmField, MaxTurnStepsField, SettingsRow, SettingsSection, SuggestNextField, TrimOldThinkingField} from '../../components/settings-fields.tsx'
+import {AutoConfirmField, FoldField, MaxTurnStepsField, SettingsRow, SettingsSection, SuggestNextField, TrimOldThinkingField} from '../../components/settings-fields.tsx'
 import type {SettingsDraftProps} from './draft.ts'
 
 /** How the model works in the user's chats */
@@ -18,6 +18,10 @@ export const BehaviourTab = ({draft, onDraft}: SettingsDraftProps) => {
                 <Button variant="secondary" text="Choose" onClicked={() => navigate('/settings/tools')}/>
             </SettingsRow>
             <MaxTurnStepsField text={draft.maxTurnStepsText} onChanged={(maxTurnStepsText) => onDraft({maxTurnStepsText})}/>
+            <FoldField mode={draft.foldMode} percentText={draft.foldPercentText} tokensText={draft.foldTokensText}
+                       onMode={(foldMode) => onDraft({foldMode})}
+                       onPercent={(foldPercentText) => onDraft({foldPercentText})}
+                       onTokens={(foldTokensText) => onDraft({foldTokensText})}/>
         </SettingsSection>
     )
 };

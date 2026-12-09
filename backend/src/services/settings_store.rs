@@ -18,6 +18,8 @@ const DEFAULT_PROVIDER: &str = "llama-cpp";
 const MAX_SYSTEM_PROMPT_CHARS: usize = 100_000;
 /// The most a user can set the turn step limit to: past this it is a limit in name only.
 const MAX_TURN_STEPS_LIMIT: i32 = 10_000;
+/// Where a new account's chats are summarized, in tokens of the prompt.
+const DEFAULT_FOLD_TOKENS: i32 = 30_000;
 
 /// How many entries the model may keep in a user's memory, as the settings page's slider allows.
 pub const MEMORY_MAX_ENTRIES: std::ops::RangeInclusive<i32> = 10..=2000;
@@ -53,8 +55,12 @@ impl SettingsStore {
             return Ok(row);
         }
 
+        // A new account folds at a fixed token count. A row from before this column keeps the
+        // database default, 70% of the window.
         settings::Entity::insert(settings::ActiveModel {
             user_id: Set(user_id),
+            fold_mode: Set("tokens".to_string()),
+            fold_tokens: Set(DEFAULT_FOLD_TOKENS),
             ..Default::default()
         })
         .on_conflict_do_nothing()
@@ -95,6 +101,9 @@ impl SettingsStore {
             static_greeting: Self::lines_from_stored(&row.static_greeting),
             generate_placeholder: row.generate_placeholder,
             static_placeholder: Self::lines_from_stored(&row.static_placeholder),
+            fold_mode: row.fold_mode.clone(),
+            fold_fraction: row.fold_fraction,
+            fold_tokens: row.fold_tokens,
             max_turn_steps: row.max_turn_steps,
             memory_enabled: row.memory_enabled,
             memory_max_entries: row.memory_max_entries,
@@ -195,6 +204,24 @@ impl SettingsStore {
         }
         if let Some(text) = update.static_placeholder {
             model.static_placeholder = Set(Self::lines_to_stored(&text));
+        }
+        if let Some(mode) = update.fold_mode {
+            if mode != "fraction" && mode != "tokens" {
+                return Err(SettingsStoreErrors::InvalidFold);
+            }
+            model.fold_mode = Set(mode);
+        }
+        if let Some(fraction) = update.fold_fraction {
+            if !(0.10..=0.95).contains(&fraction) {
+                return Err(SettingsStoreErrors::InvalidFold);
+            }
+            model.fold_fraction = Set(fraction);
+        }
+        if let Some(tokens) = update.fold_tokens {
+            if !(1_024..=2_000_000).contains(&tokens) {
+                return Err(SettingsStoreErrors::InvalidFold);
+            }
+            model.fold_tokens = Set(tokens);
         }
         if let Some(steps) = update.max_turn_steps {
             if !(0..=MAX_TURN_STEPS_LIMIT).contains(&steps) {
@@ -366,6 +393,12 @@ pub struct Settings {
     /// An empty list uses the built-in lines.
     pub generate_placeholder: bool,
     pub static_placeholder: Vec<String>,
+    /// `fraction` or `tokens`: where a chat is summarized.
+    pub fold_mode: String,
+    /// Used when `fold_mode` is `fraction`: the share of the context window.
+    pub fold_fraction: f64,
+    /// Used when `fold_mode` is `tokens`.
+    pub fold_tokens: i32,
     /// How many model calls one turn may make before it is stopped and the model is asked to wrap up;
     /// `None` for no limit.
     pub max_turn_steps: Option<i32>,
@@ -404,6 +437,9 @@ pub struct SettingsUpdate {
     pub static_greeting: Option<Vec<String>>,
     pub generate_placeholder: Option<bool>,
     pub static_placeholder: Option<Vec<String>>,
+    pub fold_mode: Option<String>,
+    pub fold_fraction: Option<f64>,
+    pub fold_tokens: Option<i32>,
     /// The turn step limit, 0 for none
     pub max_turn_steps: Option<i32>,
     pub memory_enabled: Option<bool>,
@@ -460,6 +496,8 @@ pub enum SettingsStoreErrors {
     SystemPromptTooLarge(usize),
     /// A turn step limit outside `0..=MAX_TURN_STEPS_LIMIT`.
     InvalidTurnSteps(i32),
+    /// The fold mode is neither `fraction` nor `tokens`, or the number is out of range.
+    InvalidFold,
     /// A memory limit outside its range: what it counts, the value, the range.
     InvalidMemoryLimit(&'static str, i32, std::ops::RangeInclusive<i32>),
     /// `user_settings.tool_mode` is neither mode. The column's check should make this unreachable.
@@ -496,6 +534,10 @@ impl From<SettingsStoreErrors> for ErrorService {
             SettingsStoreErrors::InvalidMemoryLimit(what, value, range) => ErrorService::new(
                 StatusCode::BAD_REQUEST,
                 format!("{value} {what} is out of range ({} to {})", range.start(), range.end()),
+            ),
+            SettingsStoreErrors::InvalidFold => ErrorService::new(
+                StatusCode::BAD_REQUEST,
+                "the summary point is a percentage from 10 to 95, or a token count from 1,024 to 2,000,000".to_string(),
             ),
             SettingsStoreErrors::InvalidTurnSteps(steps) => ErrorService::new(
                 StatusCode::BAD_REQUEST,

@@ -17,6 +17,12 @@ export interface Settings {
     /** The home page asks the model for a placeholder line. Off, one line of `static_placeholder` is picked at random. An empty list uses the built-in lines. */
     generate_placeholder: boolean
     static_placeholder: string[]
+    /** `fraction`: summarize at `fold_fraction` of the window. `tokens`: at `fold_tokens`. */
+    fold_mode: 'fraction' | 'tokens'
+    /** Share of the context window, 0.10 to 0.95 */
+    fold_fraction: number
+    /** Token count the prompt is summarized at, when `fold_mode` is `tokens` */
+    fold_tokens: number
     /** How many model calls one turn may make before it is stopped and the model is asked to wrap up; null for no limit. */
     max_turn_steps: number | null
     /** The model learns things about you from your chats and has them in new chats' prompts. */
@@ -50,6 +56,9 @@ export interface SettingsUpdate {
     static_greeting?: string[]
     generate_placeholder?: boolean
     static_placeholder?: string[]
+    fold_mode?: 'fraction' | 'tokens'
+    fold_fraction?: number
+    fold_tokens?: number
     /** The turn step limit, 0 for none */
     max_turn_steps?: number
     memory_enabled?: boolean
