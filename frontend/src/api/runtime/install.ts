@@ -21,7 +21,19 @@ export interface InstallStatus {
     task: InstallTask | null
 }
 
+export interface InstallUpdates {
+    pinned: string
+    latest: string | null
+    error: string | null
+}
+
 export type Channel = 'pinned' | 'latest' | 'custom'
+
+/** The tested release and the newest one on GitHub. Nothing is downloaded. */
+export const getInstallUpdates = async (): Promise<InstallUpdates> => {
+    const {data} = await axios.get<InstallUpdates>(`${BACKEND_URL}/api/runtime/install/updates`)
+    return data
+};
 
 /** What llama.cpp release is installed and how an install is going (owner only) */
 export const getInstallStatus = async (): Promise<InstallStatus> => {

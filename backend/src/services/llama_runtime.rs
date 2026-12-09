@@ -520,6 +520,20 @@ impl LlamaRuntime {
         self.acquire(Some(request)).await.map(drop)
     }
 
+    /// Stops the server and starts the same launch again. Refused while a turn is running, and when
+    /// nothing has been loaded yet.
+    pub async fn restart(self: &Arc<Self>) -> Result<(), ErrorService> {
+        if self.is_external() {
+            return Err(RuntimeErrors::External.into());
+        }
+        let request = lock(&self.inner).loaded.as_ref().map(|l| l.request.clone()).or_else(|| lock(&self.fallback).clone());
+        let Some(request) = request else {
+            return Err(ErrorService::new(StatusCode::CONFLICT, "nothing is loaded to restart".to_string()));
+        };
+        self.stop().await?;
+        self.load(&request).await
+    }
+
     /// Stops the server. Refused while somebody's turn is running on it.
     pub async fn stop(self: &Arc<Self>) -> Result<(), ErrorService> {
         if self.is_external() {

@@ -13,6 +13,7 @@ use super::folder::*;
 use super::hardware::*;
 use super::system::*;
 use super::install::*;
+use super::install_updates::*;
 use super::install_status::*;
 use super::load::*;
 use super::logs::*;
@@ -23,6 +24,7 @@ use super::remove::*;
 use super::server_settings::*;
 use super::setup_complete::*;
 use super::status::*;
+use super::restart::*;
 use super::stop::*;
 use super::test::*;
 
@@ -31,6 +33,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/", get(status))
         .route("/load", post(load))
         .route("/stop", post(stop))
+        .route("/restart", post(restart))
         .route("/logs", get(logs))
         .route("/devices", get(devices))
         .route("/folder", get(get_folder).post(set_folder))
@@ -39,6 +42,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/hardware", get(hardware))
         .route("/system", get(system))
         .route("/install", get(install_status).post(install))
+        .route("/install/updates", get(install_updates))
         .route("/test", post(test))
         .route("/models", get(models).post(register).delete(remove_model))
         .route("/setup-complete", post(setup_complete))
@@ -47,7 +51,7 @@ pub fn router() -> Router<Arc<AppState>> {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(status, load, stop, logs, devices, get_server_settings, set_server_settings, get_folder, set_folder, browse_folders, hardware, system, install_status, install, test, models, register, remove_model, setup_complete, rebind_chats),
+    paths(status, load, stop, restart, logs, devices, get_server_settings, set_server_settings, get_folder, set_folder, browse_folders, hardware, system, install_status, install_updates, install, test, models, register, remove_model, setup_complete, rebind_chats),
     components(schemas(
         LoadRequest,
         LogsOut,
@@ -67,6 +71,7 @@ pub fn router() -> Router<Arc<AppState>> {
         crate::services::gpu_memory::GpuMemory,
         crate::facade::launch::SpeedTest,
         InstallStatusOut,
+        InstallUpdatesOut,
         FolderOut,
         crate::services::llama_runtime::Tuning,
         SetFolderRequest,

@@ -205,6 +205,19 @@ impl LlamaInstaller {
         tokio::fs::write(self.dir.join("install.json"), meta.to_string()).await.map_err(|e| e.to_string())
     }
 
+    /// The release this build of the app was tested with.
+    pub fn pinned_tag() -> &'static str {
+        pinned::PINNED_TAG
+    }
+
+    /// The newest llama.cpp release tag on GitHub. Nothing is downloaded.
+    pub async fn newest_tag(&self) -> Result<String, String> {
+        let releases: Vec<serde_json::Value> = self.http.get(RELEASES_API).header("User-Agent", "llm-tulpa").send().await
+            .map_err(|e| format!("could not reach GitHub: {e}"))?.json().await.map_err(|e| format!("unexpected answer from GitHub: {e}"))?;
+        let release = releases.first().ok_or("GitHub listed no releases")?;
+        release["tag_name"].as_str().ok_or("the release has no tag".to_string()).map(str::to_string)
+    }
+
     /// The release to take and the files of it for this system.
     async fn plan(&self, channel: Channel, os: &str, arch: &str, build: &str) -> Result<(String, Vec<Download>), String> {
         let (main, runtime) = match spec(os, arch, build) {

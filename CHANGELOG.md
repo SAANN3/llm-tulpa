@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+### Added
+- The chat header's context bar marks where the chat is summarized. Settings → Behaviour → Summarize at chooses that point: a percentage of how full the window is, or a token count kept free at the end of it (31,000 on a 100,000 window summarizes at 69,000). An account that already existed keeps 70% of the window; a new one keeps 30,000 tokens free. Schema version 35.
+- Settings → Models & keys, for the owner, has a separate llama.cpp section. It installs or replaces the build (the same choice as the setup wizard), says whether a newer release is out, and can restart the model server onto the launch it was already running.
+
 ## [0.5.0] - 2026-11-24
 ### Added
 - Blueprints. Build a workflow in a visual editor by wiring tools, one-shot model calls and agent chats together with conditions, loops and variables. Variables can stay within one run or persist across runs of the same blueprint. Run it by hand, at an interval or at a set time each day. Each user has one queue for their blueprints, with controls to reorder waiting runs, cancel them or stop the current run. The graph shows which step is running and what it produced, including text and HTML previews. History keeps the graph and results from each run, with links to the chats created by Agent nodes. Python and Rust plugins can add their own nodes.
