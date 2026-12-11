@@ -195,7 +195,7 @@ pub trait Plugin: Send + Sync + 'static {
     /// A text added to the system prompt of `user_id`'s chats while the plugin is on, `None` for nothing. `tools` says whether
     /// the chat sends the model its tools. It is asked for every turn and has 5 s to answer, and it must be the same text each
     /// time while what it describes is the same: any change makes the model server read the whole chat again.
-    async fn prompt_section(&self, _user_id: i64, _tools: bool) -> Option<String> {
+    async fn prompt_section(&self, _user_id: i64, _chat_id: i64, _tools: bool) -> Option<String> {
         None
     }
 

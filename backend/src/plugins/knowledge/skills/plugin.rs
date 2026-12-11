@@ -71,7 +71,7 @@ impl Plugin for SkillsPlugin {
     /// The user's skills, one line each, in name order so the text is the same until a skill is added, changed or deleted
     /// (it sits in the prompt every turn). Left out when the chat has no tools, since the skills could not be read, and
     /// when the user has none.
-    async fn prompt_section(&self, user_id: i64, tools: bool) -> Option<String> {
+    async fn prompt_section(&self, user_id: i64, chat_id: i64, tools: bool) -> Option<String> {
         if !tools {
             return None;
         }
@@ -87,12 +87,35 @@ impl Plugin for SkillsPlugin {
         if skills.is_empty() {
             return None;
         }
-        let mut text = String::from(
-            "# Skills\nBefore starting a task, check the list below for a skill whose description matches it; \
-             if one does, check whether a tool in this request can read that skill, and follow it.\n",
-        );
+        let pin = self.store.pins_skills(user_id).await.unwrap_or(false);
+        let mut text = if pin {
+            String::from(
+                "# Skills\nBefore starting a task, check the list below for a skill whose description matches it. \
+                 If one does, and it is not already in your instructions, enable it with skills.read: its instructions \
+                 then stay in this chat's system prompt, including after the chat is summarized. skills.unpin takes one back out. Follow one that is already there.\n",
+            )
+        } else {
+            String::from(
+                "# Skills\nBefore starting a task, check the list below for a skill whose description matches it; \
+                 if one does, check whether a tool in this request can read that skill, and follow it.\n",
+            )
+        };
         for skill in skills {
             text.push_str(&format!("- {}: {}\n", skill.name, skill.description));
+        }
+        if pin {
+            match self.store.pins(chat_id).await {
+                Ok(pins) if !pins.is_empty() => {
+                    text.push_str(
+                        "\n\n# Skills in this chat\nThese instructions stay for this chat, including after older messages are summarized. Follow them.\n",
+                    );
+                    for (name, content) in pins {
+                        text.push_str(&format!("\n## {name}\n{}\n", content.trim()));
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("pinned skills for chat {chat_id} could not be read: {e}"),
+            }
         }
         Some(text.trim_end().to_string())
     }

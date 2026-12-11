@@ -85,7 +85,7 @@ impl Plugin for Hello {
     }
 
     // The same text every turn while nothing it describes changes, so the model server keeps its cache of the chat
-    async fn prompt_section(&self, _user_id: i64, tools: bool) -> Option<String> {
+    async fn prompt_section(&self, _user_id: i64, _chat_id: i64, tools: bool) -> Option<String> {
         tools.then(|| "The hello plugin is on: when the user asks to be greeted, call hello.greet.".to_string())
     }
 

@@ -62,7 +62,7 @@ impl Plugin for McpPlugin {
     }
 
     /// Names of connected servers only. How to add or change one is in the tool definitions on this request, if those tools are sent.
-    async fn prompt_section(&self, user_id: i64, tools: bool) -> Option<String> {
+    async fn prompt_section(&self, user_id: i64, _chat_id: i64, tools: bool) -> Option<String> {
         if !tools {
             return None;
         }

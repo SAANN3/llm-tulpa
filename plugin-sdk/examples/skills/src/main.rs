@@ -49,7 +49,7 @@ impl Plugin for Skills {
     /// The user's skills, one line each, in name order so the text is the same until a skill is added, changed or deleted
     /// (it sits in the prompt every turn). Left out when the chat has no tools, since the skills could not be read, and
     /// when the user has none.
-    async fn prompt_section(&self, user_id: i64, tools: bool) -> Option<String> {
+    async fn prompt_section(&self, user_id: i64, _chat_id: i64, tools: bool) -> Option<String> {
         if !tools {
             return None;
         }

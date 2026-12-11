@@ -294,7 +294,7 @@ impl History {
     /// What the enabled plugins add to `chat`'s system prompt
     pub(super) async fn plugin_sections(&self, chat: &Chat, has_tools: bool) -> Option<String> {
         match &self.plugins {
-            Some(plugins) => plugins.prompt_sections(chat.user_id, has_tools).await,
+            Some(plugins) => plugins.prompt_sections(chat.user_id, chat.id, has_tools).await,
             None => None,
         }
     }

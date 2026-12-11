@@ -291,8 +291,8 @@ impl Plugin for ExternalPlugin {
     }
 
     /// A plugin that fails to answer has no section this turn: the chat goes on without it rather than waiting on it
-    async fn prompt_section(&self, user_id: i64, tools: bool) -> Option<String> {
-        match self.link.call_optional("prompt_section", json!({"user_id": user_id, "tools": tools}), PROMPT_TIMEOUT).await {
+    async fn prompt_section(&self, user_id: i64, chat_id: i64, tools: bool) -> Option<String> {
+        match self.link.call_optional("prompt_section", json!({"user_id": user_id, "chat_id": chat_id, "tools": tools}), PROMPT_TIMEOUT).await {
             Ok(Some(Value::String(text))) => Some(text),
             Ok(_) => None,
             Err(e) => {

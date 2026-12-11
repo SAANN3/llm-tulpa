@@ -80,7 +80,11 @@ async def _dispatch(plugin: Plugin, host: Host, method: str, params: dict[str, A
         await plugin.disable()
         return None
     if method == "prompt_section":
-        return await plugin.prompt_section(user_id(), bool(params.get("tools", True)))
+        chat_id = params.get("chat_id")
+        try:
+            return await plugin.prompt_section(user_id(), bool(params.get("tools", True)), chat_id)
+        except TypeError:
+            return await plugin.prompt_section(user_id(), bool(params.get("tools", True)))
     if method == "tab_layout":
         return _tab(await plugin.tab_layout(user_id()))
     if method == "tab_action":

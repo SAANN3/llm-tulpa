@@ -9,6 +9,7 @@ use super::store::{Origin, SkillStore, SkillStoreError};
 use crate::plugins::base::PluginError;
 use crate::plugins::tab::{Block, Row, RowButton, RowSwitch, Section, TabFile, TabLayout, TabPopup};
 
+const PIN: &str = "pin";
 const UPLOAD: &str = "upload";
 const ADD_FILES: &str = "add_files";
 const ENABLE: &str = "enable";
@@ -52,8 +53,21 @@ pub async fn layout(store: &SkillStore, user_id: i64, message: Option<String>, p
             ],
         })
         .collect();
+    let pin = store.pins_skills(user_id).await.map_err(failed)?;
     Ok(TabLayout {
         sections: vec![
+            Section {
+                title: None,
+                blocks: vec![Block::Switch {
+                    action: PIN.to_string(),
+                    label: "Pin skills into the chat".to_string(),
+                    help: Some(
+                        "Off, a skill the model opens comes back in the chat, and a summary can drop it. On, it is added to that chat's instructions and stays."
+                            .to_string(),
+                    ),
+                    on: pin,
+                }],
+            },
             Section {
                 title: Some("Add a skill".to_string()),
                 blocks: vec![
@@ -81,6 +95,14 @@ pub async fn layout(store: &SkillStore, user_id: i64, message: Option<String>, p
 
 /// A button on a skill's row.
 pub async fn action(store: &SkillStore, user_id: i64, action: &str, args: Value) -> Result<TabLayout, PluginError> {
+    if action == PIN {
+        let on = args
+            .get("on")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| PluginError::InvalidState("the switch did not say on or off".to_string()))?;
+        store.set_pins_skills(user_id, on).await.map_err(failed)?;
+        return layout(store, user_id, Some(if on { "Skills stay in the chat's instructions.".to_string() } else { "Skills are read into the chat.".to_string() }), None).await;
+    }
     let name = args
         .get("row")
         .and_then(Value::as_str)

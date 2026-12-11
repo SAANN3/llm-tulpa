@@ -472,7 +472,7 @@ impl PluginRegistry {
     /// What the enabled plugins add to the system prompt, one section after the other in the order of their keys, `None` when
     /// there is nothing. The order and each text are fixed for as long as the set of enabled plugins is, so the prompt the
     /// model server has cached stays valid between turns.
-    pub async fn prompt_sections(&self, user_id: i64, tools: bool) -> Option<String> {
+    pub async fn prompt_sections(&self, user_id: i64, chat_id: i64, tools: bool) -> Option<String> {
         // The plugins are taken out of the map first: asking one may take a database read, and the lock is not held for that
         let enabled: Vec<(PluginKey, Arc<dyn Plugin>)> = {
             let entries = self.entries.read().await;
@@ -484,7 +484,7 @@ impl PluginRegistry {
         };
         let mut sections = Vec::new();
         for (key, plugin) in enabled {
-            if let Some(text) = plugin.prompt_section(user_id, tools).await {
+            if let Some(text) = plugin.prompt_section(user_id, chat_id, tools).await {
                 sections.push((key, text));
             }
         }

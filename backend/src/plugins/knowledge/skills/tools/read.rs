@@ -36,9 +36,9 @@ impl Tool for ReadTool {
     }
 
     fn description(&self) -> &str {
-        "Reads a skill's instructions (its SKILL.md) and lists the skill's other files. Check the list of skills in your \
-         instructions before starting a task; when a description matches the task, read that skill first and follow it. Its \
-         other files are opened with skills.read_file, only when the instructions send you to them."
+        "Opens a skill by name. When this user reads skills, returns its SKILL.md. When this user pins skills, \
+         adds those instructions to this chat's system prompt instead, so a later summary does not drop them, and the \
+         text is not in the result. Other files are opened with skills.read_file, only when the instructions send you to them."
     }
 
     fn required_properties(&self) -> Vec<PropertyInfo> {
@@ -50,7 +50,7 @@ impl Tool for ReadTool {
         self.store.get_enabled(ctx.user_id, &args.name).await.map_err(failed)?;
         let bytes = self.store.read_file(ctx.user_id, &args.name, SKILL_FILE).await.map_err(failed)?;
         let content = as_text(SKILL_FILE, bytes)?;
-        let other_files = self
+        let other_files: Vec<String> = self
             .store
             .files(ctx.user_id, &args.name)
             .await
@@ -58,6 +58,10 @@ impl Tool for ReadTool {
             .into_iter()
             .filter(|path| path != SKILL_FILE)
             .collect();
+        if self.store.pins_skills(ctx.user_id).await.map_err(failed)? {
+            self.store.pin(ctx.user_id, ctx.chat_id, &args.name, &content).await.map_err(failed)?;
+            return Ok(serde_json::json!({"name": args.name, "pinned": true, "other_files": other_files}));
+        }
         Ok(serde_json::to_value(ReadOut { name: args.name, content, other_files })?)
     }
 }

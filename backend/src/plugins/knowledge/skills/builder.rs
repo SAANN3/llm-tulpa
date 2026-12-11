@@ -42,8 +42,9 @@ impl PluginBuilder for SkillsBuilder {
 
     fn help_message(&self) -> String {
         "A skill is a folder with a SKILL.md that says what it is for and how to do it, plus any files it refers to. \
-         The model sees each skill's name and description in its instructions and reads the whole skill when a task \
-         matches. Nothing to set up: skills are kept in the plugins folder (plugins_dir in settings.json)."
+         The model sees each skill's name and description in its instructions and opens the skill when a task matches. \
+         The Skills tab has a switch for each user: off, the text comes back in the chat; on, it is added to that chat's \
+         instructions and stays after a summary. Skills are kept in the plugins folder (plugins_dir in settings.json)."
             .to_string()
     }
 

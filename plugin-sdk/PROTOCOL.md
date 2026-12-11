@@ -129,7 +129,7 @@ A failing `check` does not stop a new plugin from being installed: it is recorde
 | `execute_blueprint_node` | `{node_type, version, arguments, ctx}` | `{control_output, outputs}` (below) |
 | `enable` / `disable` | none | `null` |
 | `on_event` | one event, below | `null` |
-| `prompt_section` | `{user_id, tools}` | a string, or `null` for nothing |
+| `prompt_section` | `{user_id, chat_id, tools}` | a string, or `null` for nothing |
 | `tab_layout` | `{user_id}` | a tab layout (below) |
 | `tab_action` | `{user_id, action, args}` | the tab layout after |
 | `tab_upload` | `{user_id, action, row, files}` | the tab layout after |
@@ -145,7 +145,7 @@ A plugin may leave out any of these but `shutdown`: answering `-32601` (method n
 
 **`on_event`**: one event the plugin subscribed to (`events.subscribe`, below). `type` is the kind. A message inside the event (`message`, or `result` on `tool_finished`) has `image_count` instead of its images, and no thought duration or token counts; the plugin reads the message itself when it needs those. The call has 5 s. A plugin that does not answer, or answers with an error, is logged and the event is not sent again. A plugin that has not subscribed is not called.
 
-**`prompt_section`**: text added to the system prompt of that user's chats while the plugin is on. `tools` says whether the chat sends the model its tools. It is asked for at the start of every turn and has 5 s: a plugin that does not answer in time adds nothing that turn. It must be the same text every time while what it describes has not changed, because any change makes the model server read the whole chat again.
+**`prompt_section`**: text added to the system prompt of that chat while the plugin is on. `chat_id` is the chat being sent. `tools` says whether the chat sends the model its tools. It is asked for at the start of every turn and has 5 s: a plugin that does not answer in time adds nothing that turn. It must be the same text every time while what it describes has not changed, because any change makes the model server read the whole chat again. A section that differs per chat is fine; it then differs in that chat's prompt only.
 
 **Tab**: `tab_layout` is what the tab shows `user_id`; `tab_action` is what the user did (`action` is the word the control carries, `args` what it sent: `{"on": bool}` for a switch, `{"row": id}` for a row's button, `{"row": id, "on": bool}` for a row's switch); both answer with the layout as it is after. `tab_upload` gets files the user dropped on a drop zone (`action` is the zone's) or chose with a row's upload button (`row` is that row's id), as `files: [{path, file}]`: `path` is the path the file had in the user's browser, `file` where the backend wrote it, under `<data_dir>/.staging/`. The backend removes that folder when the call ends, so the plugin copies or moves what it keeps.
 

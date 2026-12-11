@@ -9,6 +9,7 @@ mod install;
 mod list;
 mod read;
 mod read_file;
+mod unpin;
 mod write;
 
 use std::sync::Arc;
@@ -21,6 +22,7 @@ pub fn collect(store: Arc<SkillStore>) -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(list::ListTool { store: store.clone() }),
         Box::new(read::ReadTool { store: store.clone() }),
+        Box::new(unpin::UnpinTool { store: store.clone() }),
         Box::new(read_file::ReadFileTool { store: store.clone() }),
         Box::new(write::WriteTool { store: store.clone() }),
         Box::new(add_file::AddFileTool { store: store.clone() }),

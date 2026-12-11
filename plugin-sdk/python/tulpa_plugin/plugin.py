@@ -97,7 +97,7 @@ class Plugin:
         """The plugin was switched off, or its settings are about to change: stop what `enable` started. The process ends
         after this."""
 
-    async def prompt_section(self, user_id: int, tools: bool) -> str | None:
+    async def prompt_section(self, user_id: int, tools: bool, chat_id: int | None = None) -> str | None:
         """A text added to the system prompt of `user_id`'s chats while the plugin is on, `None` for nothing. `tools` says
         whether the chat sends the model its tools. It is asked for every turn and has 5 s to answer, and it must be the same
         text each time while what it describes is the same: any change makes the model server read the whole chat again."""

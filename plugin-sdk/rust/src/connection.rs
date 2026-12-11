@@ -172,7 +172,8 @@ async fn dispatch(conn: &Arc<Connection>, plugin: &Arc<dyn Plugin>, method: &str
         "disable" => failed(plugin.disable().await.map(|()| Value::Null)),
         "prompt_section" => {
             let (user_id, tools) = (user_id(&params)?, params["tools"].as_bool().unwrap_or(true));
-            Ok(plugin.prompt_section(user_id, tools).await.map_or(Value::Null, Value::String))
+            let chat_id = params["chat_id"].as_i64().unwrap_or(0);
+            Ok(plugin.prompt_section(user_id, chat_id, tools).await.map_or(Value::Null, Value::String))
         }
         "tab_layout" => tab(plugin.tab_layout(user_id(&params)?).await),
         "tab_action" => {

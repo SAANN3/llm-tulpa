@@ -23,6 +23,8 @@ use super::paths;
 
 mod entities;
 use entities::items as entity;
+use entities::pins as pin_entity;
+use entities::prefs as pref_entity;
 
 /// The table's SQL, for `PluginBuilder::migrations`; `prefix` is the plugin's table prefix, which makes the table the
 /// `plugin_knowledge_skills_items` `entities/items.rs` names.
@@ -39,7 +41,24 @@ pub fn migrations(prefix: &str) -> Vec<String> {
             UNIQUE (user_id, name)
         )"
     ),
-    format!("ALTER TABLE {prefix}_items ADD COLUMN enabled BOOLEAN NOT NULL DEFAULT TRUE")]
+    format!("ALTER TABLE {prefix}_items ADD COLUMN enabled BOOLEAN NOT NULL DEFAULT TRUE"),
+    format!(
+        "CREATE TABLE {prefix}_pins (
+            id BIGSERIAL PRIMARY KEY,
+            user_id BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+            chat_id BIGINT NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            content TEXT NOT NULL,
+            position INT NOT NULL,
+            UNIQUE (chat_id, name)
+        )"
+    ),
+    format!(
+        "CREATE TABLE {prefix}_prefs (
+            user_id BIGINT PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+            pin BOOLEAN NOT NULL DEFAULT FALSE
+        )"
+    )]
 }
 
 /// Who made a skill, or who is acting on one.
@@ -407,6 +426,68 @@ impl SkillStore {
             }
         }
         Ok(())
+    }
+
+    /// Whether this user pins a skill into the chat that opened it. No row means they do not.
+    pub async fn pins_skills(&self, user_id: i64) -> Result<bool, SkillStoreError> {
+        let row = pref_entity::Entity::find_by_id(user_id).one(&self.db).await?;
+        Ok(row.is_some_and(|row| row.pin))
+    }
+
+    pub async fn set_pins_skills(&self, user_id: i64, pin: bool) -> Result<(), SkillStoreError> {
+        pref_entity::Entity::insert(pref_entity::ActiveModel { user_id: Set(user_id), pin: Set(pin) })
+            .on_conflict(OnConflict::column(pref_entity::Column::UserId).update_column(pref_entity::Column::Pin).to_owned())
+            .exec(&self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// Skills this chat keeps in its instructions, in the order they were pinned.
+    pub async fn pins(&self, chat_id: i64) -> Result<Vec<(String, String)>, SkillStoreError> {
+        let rows = pin_entity::Entity::find()
+            .filter(pin_entity::Column::ChatId.eq(chat_id))
+            .order_by_asc(pin_entity::Column::Position)
+            .all(&self.db)
+            .await?;
+        Ok(rows.into_iter().map(|row| (row.name, row.content)).collect())
+    }
+
+    /// Adds a skill to this chat's instructions, or replaces its text when it is already there.
+    pub async fn pin(&self, user_id: i64, chat_id: i64, name: &str, content: &str) -> Result<(), SkillStoreError> {
+        let _guard = self.write_lock.lock().await;
+        let existing = pin_entity::Entity::find()
+            .filter(pin_entity::Column::ChatId.eq(chat_id))
+            .filter(pin_entity::Column::Name.eq(name))
+            .one(&self.db)
+            .await?;
+        if let Some(row) = existing {
+            let mut model: pin_entity::ActiveModel = row.into();
+            model.content = Set(content.to_string());
+            model.update(&self.db).await?;
+            return Ok(());
+        }
+        let position = pin_entity::Entity::find().filter(pin_entity::Column::ChatId.eq(chat_id)).all(&self.db).await?.len() as i32;
+        pin_entity::ActiveModel {
+            id: sea_orm::ActiveValue::NotSet,
+            user_id: Set(user_id),
+            chat_id: Set(chat_id),
+            name: Set(name.to_string()),
+            content: Set(content.to_string()),
+            position: Set(position),
+        }
+        .insert(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    /// Takes one skill out of this chat's instructions. `false` when it was not pinned.
+    pub async fn unpin(&self, chat_id: i64, name: &str) -> Result<bool, SkillStoreError> {
+        let result = pin_entity::Entity::delete_many()
+            .filter(pin_entity::Column::ChatId.eq(chat_id))
+            .filter(pin_entity::Column::Name.eq(name))
+            .exec(&self.db)
+            .await?;
+        Ok(result.rows_affected > 0)
     }
 }
 
