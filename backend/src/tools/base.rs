@@ -171,6 +171,9 @@ pub struct ToolContext {
     /// How a tool starts a sub-agent. Not `Agent` itself, which would make `ToolContext` reentrant
     /// in exactly the way the struct's own doc comment rules out — see `SubagentHandle`.
     pub subagents: Arc<SubagentHandle>,
+    /// The user's memory across chats. `None` for an agent that has none (a messaging plugin's).
+    pub memory: Option<Arc<crate::services::memory_store::MemoryStore>>,
+    pub settings: Arc<crate::services::settings_store::SettingsStore>,
 }
 
 impl ToolContext {

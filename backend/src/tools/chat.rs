@@ -1,5 +1,6 @@
 pub mod get_messages;
 pub mod list_messages;
+pub mod remember;
 pub mod write_notes;
 
 use super::base::Tool;
@@ -14,5 +15,6 @@ pub fn collect() -> Vec<Box<dyn Tool>> {
         Box::new(list_messages::ListMessagesTool),
         Box::new(get_messages::GetMessagesTool),
         Box::new(write_notes::WriteNotesTool),
+        Box::new(remember::RememberTool),
     ]
 }

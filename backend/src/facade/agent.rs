@@ -135,6 +135,8 @@ impl Agent {
                 model: String::new(),
                 provider: String::new(),
                 subagents: Arc::new(SubagentHandle::new()),
+                memory: memory_store.clone(),
+                settings: settings_store.clone(),
             };
         let history = History::new(chat_store.clone(), settings_store.clone(), plugins, memory_store.clone());
         let model = ModelCall::new(providers.clone(), launch, context_length);
