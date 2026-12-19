@@ -76,7 +76,9 @@ const ThinkField = ({model, models, profiles, think, onChange}: {
         return () => { cancel = true }
     }, [model, models, profiles])
     const current = think == null ? 'Default' : think === false ? 'Off' : think === true ? 'On' : String(think)
-    const values = ['Default', 'Off', 'On', ...levels.filter(level => level !== 'on' && level !== 'off')]
+    const values = ['Default']
+    if (!levels.length || levels.includes('off') || think === false) values.push('Off')
+    values.push('On', ...levels.filter(level => level !== 'on' && level !== 'off'))
     if (typeof think === 'string' && !values.includes(think)) values.push(think)
     return (
         <Field label="Thinking">

@@ -17,7 +17,7 @@ const NEAR_LEFT_EDGE = 200
 /** About how wide the menu grows; the anchor needs this much room to its right to open rightward */
 const MENU_WIDTH = 280
 
-/** The thinking levels a model offers and the one chosen; `off` is always among them */
+/** The thinking levels a model offers and the one chosen */
 export interface ThinkingLevels {
     levels: string[]
     selected: string

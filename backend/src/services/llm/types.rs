@@ -128,7 +128,7 @@ impl ThinkChoice {
 
 /// What a model's own chat template actually supports for `think`, discovered by
 /// inspecting its raw text rather than hardcoded per model family. `Graduated`
-/// carries the exact accepted effort strings, in the order the template lists them
+/// lists selectable levels, including off when the template supports disabling thinking
 /// (e.g. `["xhigh", "medium", "low"]`) — a frontend selector should offer exactly
 /// these, nothing assumed beyond them. `OnOff` means the template supports enabling/
 /// disabling thinking but has no graduated-effort concept at all (no levels to

@@ -86,10 +86,14 @@ pub(super) fn ensure_thinking_split(existing_thinking: Option<String>, content: 
 }
 
 /// Finds reasoning controls without loading the model. Recognizes the effort tuple
-/// used by Qwen templates and the named effort-to-number map used by Inkling.
+/// used by Qwen templates and named effort-to-number maps.
 /// Unknown conventions fall back to the template's on/off control when present.
 pub(super) fn parse_thinking_capability(template: &str) -> ThinkingCapability {
-    if let Some(modes) = extract_reasoning_effort_levels(template).filter(|modes| !modes.is_empty()) {
+    if let Some(mut modes) = extract_reasoning_effort_levels(template).filter(|modes| !modes.is_empty()) {
+        // A boolean switch can disable thinking even when the effort tuple omits off.
+        if template.contains("enable_thinking") && !modes.iter().any(|mode| mode == "off") {
+            modes.push("off".into());
+        }
         return ThinkingCapability::Graduated { modes };
     }
     if template.contains("enable_thinking") {
@@ -100,17 +104,16 @@ pub(super) fn parse_thinking_capability(template: &str) -> ThinkingCapability {
 
 fn extract_reasoning_effort_levels(template: &str) -> Option<Vec<String>> {
     static TUPLE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\{%-?\s*(?:if|elif)\s+(?:resolved_)?reasoning_effort\s+not\s+in\s*\(([^)]*)\)").unwrap()
+        Regex::new(r"\{%-?\s*(?:if|elif)\s+(?:reasoning_effort\s+is\s+not\s+none\s+and\s+)?(?:resolved_)?reasoning_effort\s+not\s+in\s*\(([^)]*)\)").unwrap()
     });
     static MAP: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\{%-?\s*set\s+effort_map\s*=\s*\{([^}]*)\}\s*-?%\}").unwrap()
+        Regex::new(r"\{%-?\s*set\s+(?:reasoning_)?effort_map\s*=\s*\{([^}]*)\}\s*-?%\}").unwrap()
     });
 
     if let Some(tuple) = TUPLE.captures(template) {
         return tuple[1].trim_end().trim_end_matches(',').split(',').map(quoted_level).collect();
     }
-    // Inkling validates a normalized key against this map. Restrict extraction to
-    // that declaration so a later role-membership check cannot supply effort levels.
+    // Restrict extraction to the effort map so a later role-membership check cannot supply effort levels.
     let map = MAP.captures(template)?;
     template.find("reasoning_effort")?;
     let mut levels = map[1].trim_end().trim_end_matches(',').split(',')
@@ -140,7 +143,7 @@ mod tests {
     #[test]
     fn a_graduated_template_lists_its_effort_levels() {
         match parse_thinking_capability(QWEN) {
-            ThinkingCapability::Graduated { modes } => assert_eq!(modes, vec!["xhigh", "medium", "low"]),
+            ThinkingCapability::Graduated { modes } => assert_eq!(modes, vec!["xhigh", "medium", "low", "off"]),
             _ => panic!("expected graduated thinking"),
         }
     }

@@ -425,8 +425,8 @@ fn openai_messages(messages: &[ChatMessage]) -> Vec<Value> {
 }
 
 /// The request body. `think` mirrors `ThinkChoice`: `Enabled(false)` disables thinking, `Enabled(true)`
-/// (or none) enables it at the model's own default effort, and a level is sent exactly as given —
-/// never rewritten to a different value.
+/// (or none) enables it at the model's own default effort, and an explicit effort is forwarded as given.
+/// The off selector is the boolean disable switch.
 fn build_payload(
     model: &str,
     messages: Vec<Value>,
@@ -435,25 +435,19 @@ fn build_payload(
     tools: Option<&[ToolDefinition]>,
     sampling: &Sampling,
 ) -> Value {
-    let mut kwargs = serde_json::Map::new();
-    match think {
-        None | Some(ThinkChoice::Enabled(true)) => {
-            kwargs.insert("enable_thinking".into(), json!(true));
-        }
-        Some(ThinkChoice::Enabled(false)) => {
-            kwargs.insert("enable_thinking".into(), json!(false));
-        }
-        Some(ThinkChoice::Level(level)) => {
-            kwargs.insert("enable_thinking".into(), json!(true));
-            kwargs.insert("reasoning_effort".into(), json!(level));
-        }
-    }
+    let kwargs = match think {
+        None => json!({"enable_thinking": true}),
+        Some(ThinkChoice::Enabled(enabled)) => json!({"enable_thinking": enabled}),
+        // Qwen rejects an explicit off paired with enable_thinking=true.
+        Some(ThinkChoice::Level(level)) if level == "off" => json!({"enable_thinking": false}),
+        Some(ThinkChoice::Level(level)) => json!({"enable_thinking": true, "reasoning_effort": level}),
+    };
 
     let mut payload = json!({
         "model": model,
         "stream": false,
         "messages": messages,
-        "chat_template_kwargs": Value::Object(kwargs),
+        "chat_template_kwargs": kwargs,
         "max_tokens": num_predict,
     });
     if let Some(tools) = tools.filter(|tools| !tools.is_empty()) {

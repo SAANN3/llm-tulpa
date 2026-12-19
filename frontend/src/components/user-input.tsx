@@ -200,14 +200,19 @@ export const UserInput = ({
                 setCanThink(capability.kind !== 'unsupported')
                 if (capability.kind === 'graduated') {
                     setThinkingModes(capability.modes)
+                    if (!capability.modes.includes('off')) setThink(true)
                     // The chosen level stays only while the model offers it
                     setThinkMode((current) => (current != null && capability.modes.includes(current) ? current : capability.modes[0] ?? null))
                 } else {
+                    setThinkMode(null)
                     setThinkingModes(null)
                 }
             },
             () => {
-                if (!cancelled) setThinkingModes(null)
+                if (!cancelled) {
+                    setThinkingModes(null)
+                    setThinkMode(null)
+                }
             },
         )
         return () => {
@@ -225,17 +230,17 @@ export const UserInput = ({
         const level = firstOffered([savedLevel, defaultLevel], thinkingModes)
         if (level == null) return
         setThink(level !== 'off')
-        if (thinkingModes?.includes(level)) setThinkMode(level)
+        if (level !== 'off' && thinkingModes?.includes(level)) setThinkMode(level)
     }, [savedLevel, defaultLevel, thinkingModes, canThink])
 
-    // The model button's levels: a graduated model's own, or on and off; off is always last
+    // Only offer the controls supported by this template.
     const thinking: ThinkingLevels | null = !canThink ? null : thinkingModes
         ? {levels: offeredLevels(thinkingModes), selected: think ? thinkMode ?? thinkingModes[0] ?? 'off' : 'off'}
         : {levels: offeredLevels(null), selected: think ? 'on' : 'off'}
     const chooseThinking = (level: string) => {
         levelChosen.current = true
         setThink(level !== 'off')
-        if (thinkingModes?.includes(level)) setThinkMode(level)
+        if (level !== 'off' && thinkingModes?.includes(level)) setThinkMode(level)
     }
     const chooseDefault = (level: string | null) => {
         if (modelChoice) void thinkingDefaults.choose(modelChoice.provider, modelChoice.model, level)
