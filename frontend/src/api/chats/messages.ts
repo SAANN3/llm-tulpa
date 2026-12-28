@@ -10,9 +10,13 @@ export interface GetMessagesQuery {
     afterId?: number
 }
 
+const HISTORY_TIMEOUT_MS = 30000
+
 /** Fetches a chat's messages, newest first */
-export const getMessages = async (query: GetMessagesQuery): Promise<MessagesResponse> => {
+export const getMessages = async (query: GetMessagesQuery, signal?: AbortSignal): Promise<MessagesResponse> => {
     const {data} = await axios.get<MessagesResponse>(`${BACKEND_URL}/api/chats/messages`, {
+        signal,
+        timeout: HISTORY_TIMEOUT_MS,
         params: {chat_id: query.chatId, limit: query.limit, skip: query.skip, after_id: query.afterId},
     })
     return data

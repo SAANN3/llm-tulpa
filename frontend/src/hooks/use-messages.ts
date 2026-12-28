@@ -1,6 +1,6 @@
-import {useEffect, useRef, useState} from 'react'
+import {useCallback, useEffect, useRef, useState} from 'react'
 import {rewindChat} from '../api/chats/rewind.ts'
-import {getMessages} from '../api/chats/messages'
+import {useMessageRequest} from './use-message-request.ts'
 import type {MessageOut} from '../api/chats/types'
 import {peekPendingPrompt} from '../utils/pending-prompt.ts'
 import {useServerEvent} from './use-server-events.ts'
@@ -82,9 +82,9 @@ const lastStoredId = (list: DisplayMessage[]): number =>
 /** A chat's message timeline: pages of it, and the messages the backend stores while a run goes on */
 export const useMessages = (chatId: number, onAppended?: () => void) => {
     const [messages, setMessages] = useState<DisplayMessage[]>([])
-    const [total, setTotal] = useState(0)
-    // The chat whose first page `messages` holds: until it is this chat's, `messages` is still the
-    // previous chat's (it is replaced when the fetch returns, not cleared on the switch)
+    const page = useMessageRequest(chatId)
+    // Reading the tail must not cancel an older page being fetched during a run.
+    const updates = useMessageRequest(chatId)
     const [loadedChatId, setLoadedChatId] = useState<number | null>(null)
     const onAppendedRef = useRef(onAppended)
     onAppendedRef.current = onAppended
@@ -98,23 +98,18 @@ export const useMessages = (chatId: number, onAppended?: () => void) => {
         skipInitialFetchRef.current = peekPendingPrompt(chatId) != null
     }
 
-    // `loadOlder` is called from the list's top-reached event and from a search jump's own loop,
-    // each holding the closure of the render it was created in: the in-flight flag and the page
-    // offset have to be read from refs, or two calls fetch the same page and prepend it twice.
-    const loadingMoreRef = useRef(false)
+    // A scroll and a search jump can ask for the same page at the same time.
+    const olderRef = useRef<Promise<boolean> | null>(null)
     const messagesRef = useRef(messages)
     messagesRef.current = messages
-    const totalRef = useRef(total)
-    totalRef.current = total
+    const totalRef = useRef(0)
     const queueRef = useRef<ToolArgsQueue>({args: []})
     const readyRef = useRef(false)
     const wantNewRef = useRef(false)
-    const fetchingNewRef = useRef(false)
+    const fetchingNewRef = useRef<symbol | null>(null)
     const fetchAgainRef = useRef(false)
     // Messages taken off the screen that the backend still holds for a moment (a reply being regenerated): `fetchNew` must not bring them back
     const hiddenIdsRef = useRef(new Set<number>())
-    // Reads the chat's first page again: set while that read failed (the backend was going away at that moment)
-    const retryFirstLoadRef = useRef<(() => void) | null>(null)
 
     /** Reads the messages newer than the last one shown. Called when the backend says it stored some; calls that arrive while one is in flight make it look once more */
     const fetchNew = async () => {
@@ -128,35 +123,36 @@ export const useMessages = (chatId: number, onAppended?: () => void) => {
             fetchAgainRef.current = true
             return
         }
-        fetchingNewRef.current = true
+        const request = Symbol()
+        fetchingNewRef.current = request
         try {
             do {
                 fetchAgainRef.current = false
-                const result = await getMessages({chatId: forChatId, afterId: lastStoredId(messagesRef.current)})
-                if (chatIdRef.current !== forChatId) return
+                const result = await updates.read(() => ({afterId: lastStoredId(messagesRef.current)}))
+                if (!result || chatIdRef.current !== forChatId) return
                 const known = new Set(messagesRef.current.map((m) => m.id))
                 const added = toDisplayMessages([...result.messages].reverse(), queueRef.current)
                     .filter((m) => !known.has(m.id) && !(m.id != null && hiddenIdsRef.current.has(m.id)))
                 totalRef.current = result.total
-                setTotal(result.total)
                 if (added.length > 0) {
                     messagesRef.current = [...messagesRef.current, ...added]
                     setMessages(messagesRef.current)
-                    onAppendedRef.current?.()
+                    // LazyList follows replies at the bottom and keeps the reader's place further up.
+                    if (added.some(message => message.role === 'user')) onAppendedRef.current?.()
                 }
             } while (fetchAgainRef.current)
         } finally {
-            fetchingNewRef.current = false
+            if (fetchingNewRef.current === request) fetchingNewRef.current = null
         }
     }
     const fetchNewRef = useRef(fetchNew)
     fetchNewRef.current = fetchNew
 
-    /** Reads the chat's newest page again, replacing what is shown: for when something stored was removed behind the page's back */
-    const reload = async () => {
-        const forChatId = chatIdRef.current
-        const result = await getMessages({chatId: forChatId, limit: MESSAGES_PAGE_SIZE})
-        if (chatIdRef.current !== forChatId) return
+    const readPage = page.read
+    const reload = useCallback(async () => {
+        olderRef.current = null
+        const result = await readPage(() => ({limit: MESSAGES_PAGE_SIZE}))
+        if (!result || chatIdRef.current !== chatId) return
         const queue: ToolArgsQueue = {args: []}
         const shown = toDisplayMessages([...result.messages].reverse(), queue)
         queueRef.current = queue
@@ -164,60 +160,35 @@ export const useMessages = (chatId: number, onAppended?: () => void) => {
         messagesRef.current = shown
         totalRef.current = result.total
         setMessages(shown)
-        setTotal(result.total)
-    }
-
-    useEffect(() => {
-        let cancelled = false
-        readyRef.current = false
-        retryFirstLoadRef.current = null
-
-        if (!skipInitialFetchRef.current) {
-            const load = () => getMessages({chatId, limit: MESSAGES_PAGE_SIZE}).then((result) => {
-                if (cancelled) return
-                const queue: ToolArgsQueue = {args: []}
-                const historical = toDisplayMessages([...result.messages].reverse(), queue)
-                queueRef.current = queue
-                messagesRef.current = historical
-                totalRef.current = result.total
-                setMessages(historical)
-                setTotal(result.total)
-                setLoadedChatId(chatId)
-                readyRef.current = true
-                onAppendedRef.current?.()
-                // What was stored while the page was being read
-                if (wantNewRef.current) {
-                    wantNewRef.current = false
-                    void fetchNewRef.current()
-                }
-            }, () => {
-                // Read again when the event stream is back, which is when the backend is (see `stream_open` below)
-                if (!cancelled) retryFirstLoadRef.current = () => void load()
-            })
-            void load()
-        } else {
-            // A chat just made for the home page's prompt: nothing in it yet, its messages arrive as they are stored
-            queueRef.current = {args: []}
-            messagesRef.current = []
-            totalRef.current = 0
-            setMessages([])
-            setTotal(0)
+        if (!readyRef.current) {
             setLoadedChatId(chatId)
             readyRef.current = true
+            onAppendedRef.current?.()
         }
+        // What was stored while the first page was being read
+        if (wantNewRef.current) {
+            wantNewRef.current = false
+            void fetchNewRef.current()
+        }
+    }, [chatId, readPage])
+
+    useEffect(() => {
+        readyRef.current = skipInitialFetchRef.current
+        setLoadedChatId(readyRef.current ? chatId : null)
+        queueRef.current = {args: []}
+        hiddenIdsRef.current.clear()
+        messagesRef.current = []
+        totalRef.current = 0
+        setMessages([])
+        fetchingNewRef.current = null
+        fetchAgainRef.current = false
+        // A new chat made for the home page's prompt receives its messages as they are stored.
+        if (!readyRef.current) void reload()
 
         return () => {
-            cancelled = true
             wantNewRef.current = false
         }
-    }, [chatId])
-
-    // The stream (re)opened, so the backend answers again: a first page that couldn't be read is read now
-    useServerEvent('stream_open', () => {
-        const retry = retryFirstLoadRef.current
-        retryFirstLoadRef.current = null
-        retry?.()
-    })
+    }, [chatId, reload])
 
     // A rewind or a regenerate somewhere else (another tab, another device) took these out of the chat. Here they may
     // be gone already (this page did it), and then nothing changes.
@@ -231,26 +202,30 @@ export const useMessages = (chatId: number, onAppended?: () => void) => {
         messagesRef.current = kept
         totalRef.current -= removedHere
         setMessages(kept)
-        setTotal((t) => t - removedHere)
     })
 
-    const loadOlder = async (): Promise<boolean> => {
-        if (loadingMoreRef.current || messagesRef.current.length >= totalRef.current) return false
+    const readOlder = async (): Promise<boolean> => {
+        const result = await readPage(() => ({skip: messagesRef.current.length, limit: MESSAGES_PAGE_SIZE}))
+        if (!result || chatIdRef.current !== chatId) return false
+        // A live reply can shift the offset while this page is in flight.
+        const firstId = messagesRef.current[0]?.id
+        const older = toDisplayMessages([...result.messages].reverse().filter(m => firstId == null || m.id < firstId))
+        totalRef.current = result.total
+        messagesRef.current = [...older, ...messagesRef.current]
+        setMessages(messagesRef.current)
+        return older.length > 0
+    }
 
-        loadingMoreRef.current = true
+    const loadOlder = async (): Promise<boolean> => {
+        if (olderRef.current) return olderRef.current
+        if (!readyRef.current || page.pending() || messagesRef.current.length >= totalRef.current) return false
+
+        const pending = readOlder()
+        olderRef.current = pending
         try {
-            const skip = messagesRef.current.length
-            const result = await getMessages({chatId, skip, limit: MESSAGES_PAGE_SIZE})
-            const older = toDisplayMessages([...result.messages].reverse())
-            // Bumped now, not at the next render: a caller that awaits this and calls again
-            // straight away must not read the old offset.
-            messagesRef.current = [...older, ...messagesRef.current]
-            totalRef.current = result.total
-            setMessages(messagesRef.current)
-            setTotal(result.total)
-            return older.length > 0
+            return await pending
         } finally {
-            loadingMoreRef.current = false
+            if (olderRef.current === pending) olderRef.current = null
         }
     }
 
@@ -260,7 +235,6 @@ export const useMessages = (chatId: number, onAppended?: () => void) => {
         messagesRef.current = messagesRef.current.filter((m) => m.id !== messageId)
         totalRef.current -= 1
         setMessages(messagesRef.current)
-        setTotal((t) => t - 1)
     }
 
     /** Removes a message and everything after it, in the backend and on screen. Throws (with nothing removed) when the backend refuses, e.g. because a tool was used from there on. */
@@ -274,8 +248,13 @@ export const useMessages = (chatId: number, onAppended?: () => void) => {
         messagesRef.current = messagesRef.current.slice(0, start)
         totalRef.current -= deleted
         setMessages(messagesRef.current)
-        setTotal((t) => t - deleted)
     }
 
-    return {messages, total, ready: loadedChatId === chatId, loadOlder, fetchNew, reload, hideMessage, rewind}
+    const ready = loadedChatId === chatId
+    const failed = page.status === 'failed' ? page : updates.status === 'failed' ? updates : null
+    return {
+        messages: ready ? messages : [], ready, loadOlder, fetchNew, reload, hideMessage, rewind,
+        loadingHistory: page.status === 'loading',
+        retryHistory: failed?.retry,
+    }
 };

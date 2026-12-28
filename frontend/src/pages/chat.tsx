@@ -66,11 +66,9 @@ const Chat = () => {
 const ChatView = ({chatId}: { chatId: number }) => {
     const {settings} = useSettings()
     const lazyListRef = useRef<LazyListHandle>(null)
-    const {messages, total, ready, loadOlder, fetchNew, reload, hideMessage, rewind} = useMessages(chatId, () =>
+    const {messages, ready, loadOlder, fetchNew, reload, hideMessage, rewind, loadingHistory, retryHistory} = useMessages(chatId, () =>
         lazyListRef.current?.jumpToBottom(),
     )
-    const messagesRef = useRef(messages)
-    messagesRef.current = messages
     const fetchNewRef = useRef(fetchNew)
     fetchNewRef.current = fetchNew
     const runEndedRef = useRef<(end: RunEnded, view: TurnView) => void>(() => undefined)
@@ -343,11 +341,6 @@ const ChatView = ({chatId}: { chatId: number }) => {
 
     // A search hit may live in a page that isn't loaded yet: load older pages until it's
     // mounted, then scroll to it.
-    const totalRef = useRef(total)
-    totalRef.current = total
-    const loadOlderRef = useRef(loadOlder)
-    loadOlderRef.current = loadOlder
-
     const jumpToMessage = async (hit: MessageSearchOut, query: string) => {
         const keyword = query.trim() || hit.matched
         setSearchHighlight({messageId: hit.id, query: keyword, matchedIn: hit.matched_in})
@@ -358,13 +351,13 @@ const ChatView = ({chatId}: { chatId: number }) => {
 
         for (let attempt = 0; attempt < 500; attempt += 1) {
             await settle()
+            if (chatIdRef.current !== chatId) return
             if (lazyListRef.current?.scrollToMessage(messageId)) {
                 await settle()
-                lazyListRef.current?.scrollToMessage(messageId)
+                if (chatIdRef.current === chatId) lazyListRef.current?.scrollToMessage(messageId)
                 return
             }
-            const loaded = await loadOlderRef.current()
-            if (!loaded && messagesRef.current.length >= totalRef.current) return
+            if (!await loadOlder()) return
             await settle()
         }
     }
@@ -396,6 +389,14 @@ const ChatView = ({chatId}: { chatId: number }) => {
                             onSelectSearchResult={jumpToMessage}
                             hasActiveHighlight={searchHighlight != null}
                             onClearHighlight={() => setSearchHighlight(null)}/>
+                {retryHistory ? (
+                    <Div className="chat__error">
+                        <Label className="chat__error-text" text="Couldn't load messages."/>
+                        <Button variant="secondary" text="Retry" onClicked={retryHistory}/>
+                    </Div>
+                ) : loadingHistory ? (
+                    <Label variant="secondary" text={ready ? 'Loading older messages…' : 'Loading messages…'}/>
+                ) : null}
                 <LazyList ref={lazyListRef} className="chat__list" threshold={LOAD_MORE_THRESHOLD}
                           onTopReached={loadOlder}>
                     {messages.map((m, i) => {
