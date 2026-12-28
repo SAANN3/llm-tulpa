@@ -57,6 +57,7 @@ export interface UserInputProps {
 }
 
 const DEFAULT_PLACEHOLDER = 'Message...'
+const coarsePointer = window.matchMedia('(pointer: coarse)')
 
 /** A file on its way to the backend: how much of it has been sent */
 interface Uploading {
@@ -404,10 +405,11 @@ export const UserInput = ({
                 placeholder={suggestionShown ?? placeholder}
                 disabled={inputIsDisabled}
                 onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return
                     if (e.key === 'Tab' && !e.shiftKey && suggestionShown) {
                         e.preventDefault()
                         takeSuggestion()
-                    } else if (e.key === 'Enter' && !e.shiftKey) {
+                    } else if (e.key === 'Enter' && !e.shiftKey && (!coarsePointer.matches || e.ctrlKey)) {
                         e.preventDefault()
                         send()
                     }
@@ -422,13 +424,13 @@ export const UserInput = ({
                     {voice.state === 'listening'
                         ? <Label variant="secondary" text="Listening… [Esc] Cancel"/>
                         : <>
-                            <Label variant="secondary" text="[Enter] Send"/>
+                            <Label variant="secondary" text={coarsePointer.matches ? '[Ctrl+Enter] Send' : '[Enter] Send'}/>
                             {suggestionShown ? (
                                 // The second line says how to take the suggestion while there is one; a tap does it where there is no Tab
                                 <Div className="composer__suggest" onClick={takeSuggestion}>
                                     <Label variant="secondary" text="[Tab] Use suggestion"/>
                                 </Div>
-                            ) : <Label variant="secondary" text="[Shift+Enter] Newline"/>}
+                            ) : <Label variant="secondary" text={coarsePointer.matches ? '[Enter] Newline' : '[Shift+Enter] Newline'}/>}
                         </>}
                 </Div>
                 <Div className="composer__controls">

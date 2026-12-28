@@ -1,11 +1,13 @@
 import type {BackgroundEffect} from '../index.ts'
 import {sameLayout} from './page-layout.ts'
 import {readColors} from '../../tui-engine/core/color.ts'
+import {debugLog} from '../../utils/debug.ts'
 import {Scene} from './scene.ts'
-import type {Effect, PageLayout} from './types.ts'
+import type {Effect, EffectFactory, PageLayout} from './types.ts'
 
 /** With the system's "reduce motion" on, everything moves at a quarter of its speed */
 const REDUCED_MOTION_SPEED = 0.25
+const RETRY_DELAYS_MS = [1000, 4000, 15000]
 
 /**
  * Runs one animated background on a canvas: loads the chosen effect, draws it at the effect's own frame rate, and
@@ -23,6 +25,8 @@ export class BackgroundRunner {
     private t = 0
     /** Bumped on every switch, so an effect whose code arrives after the next switch is dropped */
     private loading = 0
+    private failed: BackgroundEffect | null = null
+    private retryTimer?: number
     private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 
     constructor(canvas: HTMLCanvasElement) {
@@ -30,11 +34,28 @@ export class BackgroundRunner {
         if (!ctx) throw new Error('no 2d canvas')
         this.scene = new Scene(ctx)
         document.addEventListener('visibilitychange', this.onVisibility)
+        window.addEventListener('online', this.retry)
     }
 
-    async setEffect(choice: BackgroundEffect): Promise<void> {
+    async setEffect(choice: BackgroundEffect, attempt = 0): Promise<void> {
+        this.clearRetry()
         const ticket = ++this.loading
-        const factory = await choice.load()
+        let factory: EffectFactory
+        try {
+            factory = await choice.load()
+        } catch (error) {
+            if (ticket !== this.loading) return
+            debugLog('background', choice.id, 'load failed', error)
+            this.failed = choice
+            // A stale deployment can leave a chunk missing permanently. After a few attempts
+            // wait for the tab to return or the browser to come back online.
+            if (attempt < RETRY_DELAYS_MS.length && !document.hidden) {
+                this.retryTimer = window.setTimeout(() => {
+                    if (!document.hidden) void this.setEffect(choice, attempt + 1)
+                }, RETRY_DELAYS_MS[attempt])
+            }
+            return
+        }
         if (ticket !== this.loading) return
         this.effect = factory(this.scene)
         this.fps = choice.fps
@@ -69,6 +90,7 @@ export class BackgroundRunner {
     /** Stops drawing, until the next `setEffect` */
     stop(): void {
         this.loading++
+        this.clearRetry()
         cancelAnimationFrame(this.frame)
         this.frame = 0
         this.effect = null
@@ -77,6 +99,16 @@ export class BackgroundRunner {
     dispose(): void {
         this.stop()
         document.removeEventListener('visibilitychange', this.onVisibility)
+        window.removeEventListener('online', this.retry)
+    }
+
+    private clearRetry(): void {
+        window.clearTimeout(this.retryTimer)
+        this.failed = null
+    }
+
+    private readonly retry = (): void => {
+        if (this.failed && !document.hidden) void this.setEffect(this.failed)
     }
 
     private start(): void {
@@ -90,7 +122,10 @@ export class BackgroundRunner {
         if (document.hidden) {
             cancelAnimationFrame(this.frame)
             this.frame = 0
-        } else this.start()
+        } else {
+            this.retry()
+            this.start()
+        }
     }
 
     private readonly tick = (now: number): void => {
