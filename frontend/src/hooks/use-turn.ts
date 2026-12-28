@@ -4,14 +4,14 @@ import {regenerateChat} from '../api/agent/regenerate-chat.ts'
 import {startTurn} from '../api/agent/start-turn.ts'
 import {dropQueued} from '../api/agent/drop-queued.ts'
 import {stopTurn} from '../api/agent/stop.ts'
-import type {AgentToolCall, CallStatus, Decision, QueuedMessage, ReplySoFar, RunEnded, StartTurnOut, StepList, ThinkChoice, TurnState, TurnStatus} from '../api/agent/types.ts'
+import type {AgentToolCall, CallStatus, Decision, QueuedMessage, ReplySoFar, RunEnded, StartTurnOut, StepList, StopTarget, ThinkChoice, TurnState, TurnStatus} from '../api/agent/types.ts'
 import {getTurnState} from '../api/agent/turn-state.ts'
 import {useServerEvent} from './use-server-events.ts'
 
-/** What the page knows about a chat's turn: times are epoch milliseconds */
+/** What the page knows about a chat's turn: the original start timestamp also identifies the run to stop */
 export interface TurnView {
     status: TurnStatus
-    startedAt: number | null
+    startedAt: string | null
     /** When the model call in flight started; null while a tool runs */
     callStartedAt: number | null
     evalTokens: number
@@ -53,7 +53,7 @@ const toMillis = (iso: string | null): number | null => (iso == null ? null : Da
 
 const fromState = (state: TurnState): TurnView => ({
     status: state.status,
-    startedAt: toMillis(state.started_at),
+    startedAt: state.started_at,
     callStartedAt: toMillis(state.call_started_at),
     evalTokens: state.eval_tokens,
     step: state.step,
@@ -132,27 +132,29 @@ export const useTurn = (chatId: number, handlers: TurnHandlers) => {
         handlersRef.current.onMessagesChanged()
     })
 
+    // A dequeue and a run start can arrive back to back. Only the newest read owns the list.
+    const queueRead = useRef(0)
+    const refreshQueue = () => {
+        const read = ++queueRead.current
+        void getTurnState(chatId).then(state => {
+            if (chatIdRef.current !== chatId || read !== queueRead.current) return
+            setView(prev => ({...prev, queued: state.queued, stepLimit: state.step_limit ?? prev.stepLimit}))
+        }, () => undefined)
+    }
+
     useServerEvent('queue_changed', (event) => {
         if (event.chat_id !== chatId) return
         sawEvent()
-        void getTurnState(chatId).then((state) => {
-            if (chatIdRef.current !== chatId) return
-            setView((prev) => ({...prev, queued: state.queued}))
-        }, () => undefined)
+        refreshQueue()
     })
 
     useServerEvent('run_started', (event) => {
         if (event.chat_id !== chatId) return
         sawEvent()
-        setView((prev) => ({...IDLE, status: 'running', startedAt: Date.parse(event.started_at), callStartedAt: Date.now(), queued: prev.queued.slice(1)}))
-        // A queued prompt is stored as the user's message at this moment, after the previous run's end
-        // already re-read the chat. Without this read it stays missing until a reload.
+        setView(prev => ({...IDLE, status: 'running', startedAt: event.started_at, callStartedAt: Date.now(), queued: prev.queued}))
+        // A queued prompt becomes a stored message only when its run starts.
         handlersRef.current.onMessagesChanged()
-        // The step limit and the prompts still waiting are only in the state
-        void getTurnState(chatId).then((state) => {
-            if (chatIdRef.current !== chatId) return
-            setView((prev) => (prev.status === 'running' ? {...prev, stepLimit: state.step_limit, queued: state.queued} : prev))
-        }, () => undefined)
+        refreshQueue()
     })
 
     useServerEvent('turn_progress', (event) => {
@@ -207,7 +209,7 @@ export const useTurn = (chatId: number, handlers: TurnHandlers) => {
             void refreshRef.current(true).then((next) => handlersRef.current.onRunEnded(end, next ?? {...IDLE, lastEnd: end}))
             return
         }
-        const next: TurnView = {...IDLE, lastEnd: end}
+        const next: TurnView = {...IDLE, lastEnd: end, queued: viewRef.current.queued}
         setView(next)
         handlersRef.current.onRunEnded(end, next)
     })
@@ -216,7 +218,7 @@ export const useTurn = (chatId: number, handlers: TurnHandlers) => {
     const optimisticRun = () => setView((prev) => ({
         ...IDLE,
         status: 'running',
-        startedAt: Date.now(),
+        queued: prev.queued,
         callStartedAt: Date.now(),
         stepLimit: prev.stepLimit,
     }))
@@ -252,13 +254,13 @@ export const useTurn = (chatId: number, handlers: TurnHandlers) => {
 
     const answer = (decisions: Decision[], think: ThinkChoice = true) => guarded(() => sendAnswer(chatId, decisions, think))
 
-    const stop = async () => {
-        setView((prev) => ({...prev, queued: []}))
+    const stop = async (target: StopTarget) => {
+        const startedAt = view.startedAt ?? view.lastEnd?.started_at ?? null
         try {
-            await stopTurn(chatId)
-        } catch {
-            // Nothing to stop any more: the run ended first
-            void refreshRef.current()
+            await stopTurn(chatId, target, startedAt)
+        } finally {
+            // Cancelling a permission wait doesn't end another run, so no run_ended follows.
+            if (chatIdRef.current === chatId) void refreshRef.current()
         }
     }
 

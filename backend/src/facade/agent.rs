@@ -52,7 +52,7 @@ use tool_calls::ToolCalls;
 use suggestion::Suggestion;
 use turn::Turn;
 pub use pending::{AgentScopeGrant, AgentToolCall, AgentToolPermission, Allowance, Decision};
-pub use runner::{ReplySoFarOut, RunEnded, StartedTurn, TurnState, TurnStatus, Policy as RunPolicy};
+pub use runner::{ReplySoFarOut, RunEnded, StartedTurn, StopTarget, TurnState, TurnStatus, Policy as RunPolicy};
 pub use run_tracker::RunHandle;
 use runner::TurnRunner;
 use model_call::ModelCall;
@@ -244,8 +244,8 @@ impl Agent {
     }
 
     /// Stops the chat's run: the model call in flight is dropped. A tool already running finishes.
-    pub async fn stop(&self, chat_id: i64) -> Result<(), ErrorService> {
-        self.runner.stop(chat_id).await
+    pub async fn stop(&self, chat_id: i64, target: StopTarget, started_at: Option<DateTimeUtc>) -> Result<(), ErrorService> {
+        self.runner.stop(chat_id, target, started_at).await
     }
 
     /// Drops one prompt waiting behind this chat's turn.

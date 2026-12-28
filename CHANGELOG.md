@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Added
+- In chat, **Stop current** moves on to the next waiting message. Its menu lets you **Clear queue** while the current run continues or **Stop all** to cancel both. Deleting the queue asks for confirmation.
 - Plugins can offer labelled choices in owner settings and per-user tabs. Tool arguments and blueprint nodes support the same string choices. Saved choices that disappear after an update are marked unavailable.
 - `chat.remember` saves one fact the user asked to keep into the same memory a summary writes (who they are, how they like things done, or something else lasting). It only keeps a sentence that rests on their own words in that chat. The fact shows up in a new chat, and in this one after the next summary.
 - The Skills tab has a switch for each user. Off, the default, the model reads a skill into the chat, where a summary can drop it. On, opening a skill stores it in the plugin's own table and adds it to that chat's instructions, so it stays after a summary; the model re-reads the chat once when a skill is pinned or removed. A plugin's prompt section is asked for one chat, so it can differ per chat.

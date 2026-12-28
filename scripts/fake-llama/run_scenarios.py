@@ -264,8 +264,6 @@ def stop_drops_the_call_in_flight():
     status, _ = api("/api/agent/turn", {"chat_id": chat, "prompt": "go"})
     eq(status, 202, "start")
     wait_for(lambda: len(calls("main")) == 1, what="the model call")
-    status, _ = api("/api/agent/turn", {"chat_id": chat, "prompt": "second"})
-    eq(status, 409, "a second turn while one runs")
     status, _ = api("/api/chats/rewind", {"chat_id": chat, "message_id": 1})
     eq(status, 409, "rewind during a run")
     t0 = time.time()
@@ -278,6 +276,57 @@ def stop_drops_the_call_in_flight():
     # the chat is usable at once
     script({"text": "Back."})
     eq(turn(chat, "again")["last_end"]["reason"], "answered", "next run")
+
+
+@scenario
+def stop_current_continues_the_queue():
+    settings()
+    chat = new_chat("stop-current")
+    script({"text": "aborted", "delay": 20}, {"text": "second reply", "delay": 1}, {"text": "third reply"})
+    ok("/api/agent/turn", {"chat_id": chat, "prompt": "first"})
+    wait_for(lambda: len(calls("main")) == 1, what="first call")
+    for prompt in ("second", "third"):
+        assert ok("/api/agent/turn", {"chat_id": chat, "prompt": prompt})["queued"]
+    first = state(chat)["started_at"]
+    ok("/api/agent/stop", {"chat_id": chat, "started_at": first})
+    wait_for(lambda: len(calls("main")) == 2, what="second call")
+    eq(api("/api/agent/stop", {"chat_id": chat, "target": "all", "started_at": first})[0], 409, "stale stop")
+    eq([m["prompt"] for m in state(chat)["queued"]], ["third"], "stale stop left the queue alone")
+    wait_for(lambda: len(calls("main")) == 3, what="third call")
+    eq(wait_idle(chat)["queued"], [], "no messages left")
+    eq([m["content"] for m in messages(chat) if m["role"] == "user"], ["first", "second", "third"], "FIFO")
+    eq(roles(chat), ["user", "user", "assistant", "user", "assistant"], "cancelled generation was discarded")
+
+
+@scenario
+def clear_queue_and_stop_all():
+    settings()
+    chat = new_chat("queue-controls")
+    script({"text": "aborted", "delay": 20})
+    ok("/api/agent/turn", {"chat_id": chat, "prompt": "first"})
+    wait_for(lambda: len(calls("main")) == 1, what="first call")
+    for target in ("queue", "all"):
+        assert ok("/api/agent/turn", {"chat_id": chat, "prompt": "waiting"})["queued"]
+        ok("/api/agent/stop", {"chat_id": chat, "target": target})
+        eq(state(chat)["queued"], [], "queue cleared")
+        if target == "queue":
+            eq(state(chat)["status"], "running", "clear leaves the run alone")
+    eq(wait_idle(chat)["last_end"]["reason"], "stopped", "stop all")
+    eq(roles(chat), ["user"], "no queued messages promoted")
+
+
+@scenario
+def stop_current_during_tool_continues_queue():
+    settings()
+    chat = new_chat("stop-tool")
+    script({"tool_calls": [{"name": "os.execute_command", "arguments": {"command": "sleep 1"}}]}, {"text": "Next."})
+    ok("/api/agent/turn", {"chat_id": chat, "prompt": "run a tool"})
+    wait_for(lambda: state(chat)["running_tool"] == "os.execute_command", what="tool running")
+    assert ok("/api/agent/turn", {"chat_id": chat, "prompt": "next"})["queued"]
+    ok("/api/agent/stop", {"chat_id": chat, "target": "current"})
+    wait_for(lambda: len(calls("main")) == 2, what="next call")
+    eq(wait_idle(chat)["last_end"]["reason"], "answered", "next run")
+    eq(roles(chat), ["user", "assistant", "tool", "user", "assistant"], "tool result before next message")
 
 
 @scenario
@@ -332,14 +381,15 @@ def stop_closes_a_permission_wait_without_running_the_tool():
     path = "/tmp/fake_stop_permission_%d.txt" % os.getpid()
     script({"tool_calls": [{"name": "storage.write_file", "arguments": {"path": path, "content": "must not write"}}]})
     eq(turn(chat, "write it")["status"], "waiting_for_permission", "permission pause")
+    script({"text": "Continued safely."})
+    assert ok("/api/agent/turn", {"chat_id": chat, "prompt": "continue with text"})["queued"]
     eq(api("/api/agent/stop", {"chat_id": chat})[0], 204, "stop the pause")
-    s = state(chat)
+    s = wait_idle(chat)
     eq(s["status"], "idle", "pause is closed")
     eq(s["pending"], [], "no pending calls")
     assert not os.path.exists(path), "Stop must not execute the pending write"
     eq(api("/api/agent/stop", {"chat_id": chat})[0], 409, "nothing remains to stop")
-    script({"text": "Continued safely."})
-    eq(turn(chat, "continue with text")["last_end"]["reason"], "answered", "the same chat can continue")
+    eq(s["last_end"]["reason"], "answered", "the queued prompt continued")
     eq(len(calls("main")), 2, "one model call per prompt, without replaying the old write")
     assert not os.path.exists(path)
     settings()

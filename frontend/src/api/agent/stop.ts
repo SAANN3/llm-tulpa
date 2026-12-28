@@ -1,7 +1,7 @@
 import axios from 'axios'
 import {BACKEND_URL} from '../../config'
+import type {StopTarget} from './types'
 
-/** Stops the chat's run: the model call in flight is dropped and nothing of it is stored */
-export const stopTurn = async (chatId: number): Promise<void> => {
-    await axios.post(`${BACKEND_URL}/api/agent/stop`, {chat_id: chatId})
+export const stopTurn = async (chatId: number, target: StopTarget, startedAt: string | null): Promise<void> => {
+    await axios.post(`${BACKEND_URL}/api/agent/stop`, {chat_id: chatId, target, started_at: startedAt})
 };

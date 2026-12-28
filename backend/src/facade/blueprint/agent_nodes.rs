@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     facade::{
-        agent::{Agent, Decision, RunPolicy},
+        agent::{Agent, Decision, RunPolicy, StopTarget},
         launch::LaunchFacade,
     },
     services::{
@@ -165,7 +165,7 @@ impl AgentNodes {
             .await;
         if result.is_err() {
             // A permission wait owns a provider claim too. Leave no pending call to replay on reuse.
-            if let Err(error) = self.agent.stop(chat.id).await {
+            if let Err(error) = self.agent.stop(chat.id, StopTarget::Current, None).await {
                 if error.http_code != StatusCode::CONFLICT {
                     tracing::warn!(chat_id = chat.id, detail = ?error.message, "could not settle stopped agent calls");
                 }
@@ -206,7 +206,7 @@ impl AgentNodes {
                 biased;
                 result = handle.wait() => result.map_err(message)?,
                 _ = cancel.cancelled() => {
-                    self.agent.stop(chat_id).await.map_err(message)?;
+                    self.agent.stop(chat_id, StopTarget::Current, None).await.map_err(message)?;
                     handle.wait().await.map_err(message)?;
                     return Err("run was stopped".into());
                 }

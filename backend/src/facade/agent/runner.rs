@@ -9,7 +9,8 @@
 use crate::plugins::events::{PluginEvent, PluginEventKind, PluginEvents};
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use tokio::sync::Mutex as AsyncMutex;
 
 use axum::http::StatusCode;
 use sea_orm::prelude::DateTimeUtc;
@@ -131,6 +132,15 @@ pub struct StartedTurn {
     pub run: RunHandle,
 }
 
+#[derive(Clone, Copy, Default, serde::Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StopTarget {
+    #[default]
+    Current,
+    Queue,
+    All,
+}
+
 /// Who a run is for, which decides what happens at a tool call that needs permission.
 #[derive(Clone, Copy)]
 pub enum Policy {
@@ -230,6 +240,8 @@ pub(super) struct TurnRunner {
     suggestion: Suggestion,
     /// The chats with a run going on: one at a time per chat.
     runs: Arc<Mutex<HashMap<i64, RunTracker>>>,
+    /// Serialize a queue change with the handoff between popping a prompt and starting it.
+    queues: Arc<Mutex<HashMap<i64, Weak<AsyncMutex<()>>>>>,
     /// The `think` choice each chat's last run started with: a run the backend starts itself (a
     /// finished job) uses the one the user last chose.
     thinks: Arc<Mutex<HashMap<i64, Option<ThinkChoice>>>>,
@@ -265,6 +277,7 @@ impl TurnRunner {
             suggestion,
             plugin_events,
             runs: Arc::new(Mutex::new(HashMap::new())),
+            queues: Arc::new(Mutex::new(HashMap::new())),
             thinks: Arc::new(Mutex::new(HashMap::new())),
             last_ends: Arc::new(Mutex::new(HashMap::new())),
             turn_steps: Arc::new(Mutex::new(HashMap::new())),
@@ -272,6 +285,17 @@ impl TurnRunner {
     }
 
     // ---- starting, stopping, reading ----
+
+    fn queue_lock(&self, chat_id: i64) -> Arc<AsyncMutex<()>> {
+        let mut queues = self.queues.lock().unwrap();
+        if let Some(lock) = queues.get(&chat_id).and_then(Weak::upgrade) {
+            return lock;
+        }
+        queues.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(AsyncMutex::new(()));
+        queues.insert(chat_id, Arc::downgrade(&lock));
+        lock
+    }
 
     /// Stores the user's prompt and starts a run that answers it. While the chat's turn is still going
     /// (a run, or a wait for permission), the prompt waits and starts on its own once that turn has
@@ -286,6 +310,7 @@ impl TurnRunner {
         policy: Policy,
     ) -> Result<StartedTurn, ErrorService> {
         self.check_chat_policy(chat_id, policy).await?;
+        let _queue = self.queue_lock(chat_id).lock_owned().await;
         // A service or sub-agent chat still refuses: its caller is driving the run and has to wait itself.
         let busy = self.has_run(chat_id) || self.waiting_for_permission(chat_id).await?;
         if busy && matches!(policy, Policy::Attended) {
@@ -302,6 +327,11 @@ impl TurnRunner {
             }
             Err(e) => return Err(e),
         };
+        self.begin_prompt(slot, prompt, images, file_ids, think, policy).await
+    }
+
+    async fn begin_prompt(&self, slot: RunSlot, prompt: String, images: Vec<String>, file_ids: Vec<i64>, think: Option<ThinkChoice>, policy: Policy) -> Result<StartedTurn, ErrorService> {
+        let chat_id = slot.chat_id;
         // A call a crash cut short gets its result before this message, so the history stays in order
         if matches!(policy, Policy::Service) {
             self.tool_calls.cancel_pending(chat_id).await?;
@@ -332,6 +362,7 @@ impl TurnRunner {
     /// Starts the oldest waiting prompt, once the chat is free and not waiting for permission.
     /// A prompt that cannot start goes back to the front.
     async fn promote_queue(&self, chat_id: i64) {
+        let _queue = self.queue_lock(chat_id).lock_owned().await;
         if self.has_run(chat_id) || self.waiting_for_permission(chat_id).await.unwrap_or(true) {
             return;
         }
@@ -340,7 +371,12 @@ impl TurnRunner {
         };
         self.events.publish(ServerEvent::QueueChanged { chat_id });
         let crate::services::chat_store::QueuedPrompt { prompt, images, file_ids, think } = next;
-        if let Err(e) = self.start_prompt(chat_id, prompt.clone(), images.clone(), file_ids.clone(), think.clone(), Policy::Attended).await {
+        let start = async {
+            self.check_chat_policy(chat_id, Policy::Attended).await?;
+            let slot = self.claim(chat_id)?;
+            self.begin_prompt(slot, prompt.clone(), images.clone(), file_ids.clone(), think.clone(), Policy::Attended).await
+        }.await;
+        if let Err(e) = start {
             tracing::warn!(chat_id, "a queued message didn't start: {}", e.message.as_deref().unwrap_or("unknown error"));
             let _ = self.chat_store.requeue_prompt_front(chat_id, prompt, images, file_ids, think).await;
             self.events.publish(ServerEvent::QueueChanged { chat_id });
@@ -369,6 +405,7 @@ impl TurnRunner {
     /// chat as it was. The history sent is the stored one minus that reply, and job notices are left for
     /// the next step to flush — one flushed now would land between the old and the new reply.
     pub(super) async fn start_regenerate(&self, chat_id: i64, message_id: i64, think: Option<ThinkChoice>) -> Result<(), ErrorService> {
+        let _queue = self.queue_lock(chat_id).lock_owned().await;
         let slot = self.claim(chat_id)?;
         self.check_regenerable(chat_id, message_id).await?;
         self.spawn(slot, think, Start::Regenerate { replace: message_id }, Policy::Attended);
@@ -433,6 +470,7 @@ impl TurnRunner {
         policy: Policy,
     ) -> Result<RunHandle, ErrorService> {
         self.check_chat_policy(chat_id, policy).await?;
+        let _queue = self.queue_lock(chat_id).lock_owned().await;
         let slot = self.claim(chat_id)?;
         let pending = self.tool_calls.can_use(chat_id).await?.tools;
         if pending.is_empty() {
@@ -462,6 +500,7 @@ impl TurnRunner {
         if !self.notices.has_pending(chat_id).await? {
             return Ok(());
         }
+        let _queue = self.queue_lock(chat_id).lock_owned().await;
         let Ok(slot) = self.claim(chat_id) else { return Ok(()) };
         if self.waiting_for_permission(chat_id).await? {
             return Ok(());
@@ -484,12 +523,27 @@ impl TurnRunner {
 
     /// Stops the chat's run: the model call in flight is dropped and nothing of it is stored. A tool that is
     /// already running finishes.
-    pub(super) async fn stop(&self, chat_id: i64) -> Result<(), ErrorService> {
-        // Whatever was waiting goes with the run: a stop is not a hand-off to the next prompt.
-        if self.chat_store.clear_queued_prompts(chat_id).await.is_ok() {
-            self.events.publish(ServerEvent::QueueChanged { chat_id });
-        }
+    pub(super) async fn stop(&self, chat_id: i64, target: StopTarget, started_at: Option<DateTimeUtc>) -> Result<(), ErrorService> {
+        let queue = self.queue_lock(chat_id).lock_owned().await;
         let run = self.runs.lock().unwrap().get(&chat_id).cloned();
+        // Another tab or a slow confirmation can outlive the displayed run.
+        if let Some(expected) = started_at {
+            let actual = run.as_ref().map(|run| run.snapshot().started_at).or_else(|| {
+                self.last_ends.lock().unwrap().get(&chat_id)
+                    .filter(|end| matches!(end.reason, RunEndReason::WaitingForPermission))
+                    .map(|end| end.started_at)
+            });
+            if actual != Some(expected) {
+                return Err(ErrorService::new(StatusCode::CONFLICT, "the current run has changed"));
+            }
+        }
+        if matches!(target, StopTarget::Queue | StopTarget::All) {
+            self.chat_store.clear_queued_prompts(chat_id).await?;
+            self.events.publish(ServerEvent::QueueChanged { chat_id });
+            if matches!(target, StopTarget::Queue) {
+                return Ok(());
+            }
+        }
         if let Some(run) = run {
             run.stop();
             return Ok(());
@@ -497,6 +551,9 @@ impl TurnRunner {
         // A permission pause has no active run, but still owns pending calls and a model claim.
         let slot = self.claim(chat_id)?;
         if self.tool_calls.pending_tool_calls(chat_id).await?.is_empty() {
+            if matches!(target, StopTarget::All) {
+                return Ok(());
+            }
             return Err(ErrorService::new(StatusCode::CONFLICT, "the chat has no run to stop"));
         }
         self.turn.release(chat_id);
@@ -506,6 +563,8 @@ impl TurnRunner {
         slot.run.mark_ended();
         self.events.publish(ServerEvent::MessagesChanged { chat_id });
         drop(slot);
+        drop(queue);
+        self.promote_queue(chat_id).await;
         Ok(())
     }
 

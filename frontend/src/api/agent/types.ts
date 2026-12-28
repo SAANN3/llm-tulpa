@@ -5,6 +5,8 @@
  */
 export type ThinkChoice = boolean | string
 
+export type StopTarget = 'current' | 'queue' | 'all'
+
 /**
  * What the active model supports for `think`, discovered from its own chat template on every
  * call (never cached). `graduated` lists selectable levels including off when supported;

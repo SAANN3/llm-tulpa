@@ -39,7 +39,7 @@ import {isSameDay} from '../utils/dates'
 import type {ModelChoice} from '../utils/model-choice.ts'
 import {errorReason} from '../utils/error-reason.ts'
 import {describeRunEnd} from '../utils/run-end.ts'
-import type {Decision, QueuedMessage, RunEnded} from '../api/agent/types'
+import type {Decision, QueuedMessage, RunEnded, StopTarget} from '../api/agent/types'
 
 const waitingText = (index: number, item: QueuedMessage): string => {
     const text = item.prompt.trim() || 'Attachment'
@@ -245,6 +245,15 @@ const ChatView = ({chatId}: { chatId: number }) => {
         if (regeneratingRef.current) {
             regeneratingRef.current = false
             if (end.reason !== 'answered') void reload()
+        }
+    }
+
+    const handleStop = async (target: StopTarget) => {
+        setTurnError(null)
+        try {
+            await stop(target)
+        } catch (e) {
+            turnFailed(chatId, e, 'Could not update the run or queue.')
         }
     }
 
@@ -463,7 +472,7 @@ const ChatView = ({chatId}: { chatId: number }) => {
                     {endLine != null ? <NoticeMessage content={endLine}/> : null}
                 </LazyList>
                 {/* Pinned above the input, not at the end of the messages: it stays in view however far the chat is scrolled */}
-                {busy ? <RunStatus view={turn} writing={writing} onStop={() => void stop()}/> : null}
+                {busy ? <RunStatus key={chatId} view={turn} writing={writing} onStop={handleStop}/> : null}
                 <ModelStateBanner watching={turn.status === 'running'}/>
                 {turn.status === 'waiting_for_permission' ? (
                     <ToolConfirmation key={turn.lastEnd?.ended_at} pending={turn.pending} onConfirm={handleConfirm}/>

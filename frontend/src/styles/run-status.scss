@@ -19,4 +19,12 @@
 // Bottom right of the block, where the eyes end up after reading the title line
 .run-status__stop {
   align-self: flex-end;
+  display: flex;
+  gap: $line-border * 3;
+
+  button.run-status__menu {
+    display: grid;
+    place-items: center;
+    padding-inline: $space-2;
+  }
 }
