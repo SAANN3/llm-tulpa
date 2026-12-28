@@ -187,7 +187,7 @@ impl ValueType {
 impl From<&PropertyType> for ValueType {
     fn from(value: &PropertyType) -> Self {
         match value {
-            PropertyType::String => Self::String,
+            PropertyType::String | PropertyType::Enum { .. } => Self::String,
             PropertyType::Number => Self::Number,
             PropertyType::Integer => Self::Integer,
             PropertyType::Boolean => Self::Boolean,

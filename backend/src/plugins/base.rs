@@ -270,6 +270,7 @@ impl From<ToolServiceError> for PluginError {
     fn from(e: ToolServiceError) -> Self {
         match e {
             ToolServiceError::Collision(name) => PluginError::ToolConflict(name),
+            ToolServiceError::InvalidSchema(reason) => PluginError::InvalidState(reason),
             ToolServiceError::Inactive => PluginError::InvalidState(e.to_string()),
         }
     }

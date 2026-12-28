@@ -2,7 +2,7 @@ import asyncio
 import os
 import sys
 import unittest
-from typing import Annotated, Optional, TypedDict
+from typing import Annotated, Literal, Optional, TypedDict
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -29,6 +29,15 @@ def spec_of(plugin, name):
 
 
 class ToolSpecs(unittest.TestCase):
+    def test_literal_choices_and_default(self):
+        def choose(mode: Literal["auto", "manual"] = "auto"):
+            pass
+
+        field = params_of(choose, {"mode": "Mode"})[0].to_json()
+        self.assertEqual(field, {"name": "mode", "description": "Mode", "required": False,
+                                 "type": "enum", "default": "auto",
+                                 "options": [{"value": "auto", "label": "auto"}, {"value": "manual", "label": "manual"}]})
+
     def test_a_spec_is_made_from_the_signature(self):
         greet = spec_of(Sample(), "sample.greet")
         self.assertEqual(greet["description"], "Greets someone")

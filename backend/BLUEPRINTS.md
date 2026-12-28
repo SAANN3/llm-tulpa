@@ -236,6 +236,8 @@ Every placeholder requires an argument binding. Bindings retain their types; ren
 as text is explicit in Format: strings are used directly, other values render as JSON.
 
 
+Enum ports accept string bindings. The inspector shows labels and stores values. Validation checks literal choices against the current schema. A value from an upstream node is checked at execution time. An obsolete choice stays visible until edited.
+
 ## Manual runs and queue
 
 Each user has one sequential queue shared by all of their blueprints. Only one run per user

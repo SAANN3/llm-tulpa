@@ -42,11 +42,11 @@ export const usePlugins = () => {
         await reload()
     }
 
-    const getSchema = (pluginName: string, pluginSubname: string): Promise<PropertyInfo[]> =>
-        getPluginSettingsSchema({pluginName, pluginSubname})
-
-    const getHelp = (pluginName: string, pluginSubname: string): Promise<string> =>
-        getPluginHelp({pluginName, pluginSubname})
-
     return {plugins, loading, reload, setEnabled, setSettings, setModel, getSchema, getHelp}
 };
+
+const getSchema = (pluginName: string, pluginSubname: string): Promise<PropertyInfo[]> =>
+    getPluginSettingsSchema({pluginName, pluginSubname})
+
+const getHelp = (pluginName: string, pluginSubname: string): Promise<string> =>
+    getPluginHelp({pluginName, pluginSubname})

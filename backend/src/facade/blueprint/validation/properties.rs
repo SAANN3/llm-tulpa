@@ -3,7 +3,7 @@ use super::{
     values::{Shape, compatible},
 };
 use crate::facade::blueprint::catalog::ValueType;
-use crate::tools::base::{PropertyInfo, PropertyType};
+use crate::tools::base::{EnumOption, PropertyInfo, PropertyType};
 use std::collections::BTreeMap;
 
 pub(super) struct Properties<'a> {
@@ -30,6 +30,9 @@ impl Properties<'_> {
         let kind = ValueType::from(expected);
         self.expect(shape, kind, field);
         match expected {
+            PropertyType::Enum { options, .. } if shape.text.as_deref().is_some_and(|s| !EnumOption::accepts(options, s)) => {
+                self.error(field, "invalid_choice", "choose an available value");
+            }
             PropertyType::Array { items } if shape.kind == ValueType::Array => {
                 for (i, item) in shape.items.iter().enumerate() {
                     self.property(item, items, &format!("{field}[{i}]"));

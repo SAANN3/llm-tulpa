@@ -4,10 +4,15 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tulpa_plugin import Block, Row, Section, Tab  # noqa: E402
+from tulpa_plugin import Block, EnumOption, Row, Section, Tab  # noqa: E402
 
 
 class TabShape(unittest.TestCase):
+    def test_select_keeps_an_unavailable_value(self):
+        block = Block.select("mode", "Mode", "old", [EnumOption("auto", "Automatic")])
+        self.assertEqual(block.to_json(), {"type": "select", "action": "mode", "label": "Mode", "value": "old",
+                                           "options": [{"value": "auto", "label": "Automatic"}]})
+
     def test_a_tab_is_sent_in_the_shape_the_backend_reads(self):
         tab = (
             Tab()

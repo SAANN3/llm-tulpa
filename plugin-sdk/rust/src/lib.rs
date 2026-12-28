@@ -35,7 +35,7 @@ mod tab;
 pub use async_trait::async_trait;
 pub use serde_json::{Value, json};
 pub use http::{HttpRequest, HttpResponse};
-pub use spec::{Bucket, Param, ParamType, ToolSpec};
+pub use spec::{Bucket, EnumOption, Param, ParamType, ToolSpec};
 pub use tab::{Block, Row, Section, Tab};
 
 use std::fmt;

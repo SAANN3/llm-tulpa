@@ -54,6 +54,12 @@ impl Serialize for ToolProperty<'_> {
             map.serialize_entry("description", description)?;
         }
         match self.kind {
+            PropertyType::Enum { options, default } => {
+                map.serialize_entry("enum", &options.iter().map(|o| &o.value).collect::<Vec<_>>())?;
+                if let Some(default) = default {
+                    map.serialize_entry("default", default)?;
+                }
+            }
             PropertyType::Array { items } => {
                 map.serialize_entry("items", &ToolProperty { kind: items, description: None })?;
             }

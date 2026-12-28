@@ -39,7 +39,7 @@ min_tulpa = "0.3.0"            # optional: the oldest backend it works with
 # optional: what the owner fills in on the Plugins page before the plugin can be switched on
 [[settings]]
 name        = "token"
-type        = "string"          # string | number | integer | boolean | array | object; an array also has items = "string"
+type        = "string"          # string | enum | number | integer | boolean | array | object; an array also has items = "string"
 description = "Shown under the field"
 required    = true
 
@@ -176,14 +176,17 @@ Every call has a time limit, and a call that is not answered within it fails wit
 ```
 
 - `name` is `domain.action` in lowercase letters, digits and underscores. A name another plugin or a built-in tool already uses stops the plugin from being switched on.
-- `type` is `string`, `number`, `integer`, `boolean`, `array` or `object`. An `array` requires `items`: a primitive type string or a type object, such as `{"type":"array","items":"integer"}`. An item type object does not need a name, description or required flag. An `object` may supply `properties`, a list of named parameters with the same format as top-level parameters. Names must be unique within each object; each child's `required` flag applies within that object.
+- `type` is `string`, `enum`, `number`, `integer`, `boolean`, `array` or `object`. An `array` requires `items`: a primitive type string or a type object, such as `{"type":"array","items":"integer"}`. An item type object does not need a name, description or required flag. An `object` may supply `properties`, a list of named parameters with the same format as top-level parameters. Names must be unique within each object; each child's `required` flag applies within that object.
 - Example structured array: `{"name":"rows","description":"Rows","required":true,"type":"array","items":{"type":"object","properties":[{"name":"name","description":"Name","required":true,"type":"string"}]}}`.
-- This describes nested types through the existing parameter list. Enums, bounds, schema composition and references are not supported. Tools remain responsible for validating argument values.
+- An `enum` has a nonempty `options` list of `{"value":"auto","label":"Automatic"}` objects. Both strings must be nonblank. Values are unique and case sensitive. An optional `default` must match a value. The backend applies defaults to missing top-level owner settings. An obsolete saved choice stays visible for correction and prevents activation. Tool arguments and blueprint ports carry the string value. For tools the default is a schema hint and handlers still handle missing optional arguments.
+- Bounds, schema composition and references are unsupported.
 - `confirm`: when true, the user is asked before the tool first runs in a chat, and their approval holds for that chat. Default false.
 - `access`: the folders the tool reads, writes or deletes in. Each entry is asked about the way the backend's own file tools ask about a folder, and the three `bucket`s (`read`, `write`, `delete`) are the same approvals those tools use, so a folder the user has already approved for one is approved for the others. The entries are asked one at a time, in the order listed, and the call runs once all are approved (or when the user has auto-confirm on). An entry names either a `folder` (`{data_dir}` is the plugin's data folder and `{user_id}` the user whose chat the call is in, so a plugin that keeps a folder per user asks about that user's) or a `path_arg`, the name of a string argument that holds the path the call works on: for a file the folder it is in is asked about, for a folder that folder. This is the user's say over the model, not a limit on the plugin: the plugin is trusted and can touch any file itself.
 - `timeout_s` is optional.
 
 The list must have no repeated name, a description on every tool, and every argument named once.
+
+A `select` uses the same options as an enum, an optional `help` string and a distinct action per select. The current `value` may be unavailable. Choosing a replacement sends `{"value":"manual"}` as action arguments. The backend checks the current user's options before dispatch. Plugins must still authorize the operation and handle changes between layout and save.
 
 ### Tab layout
 
@@ -192,6 +195,8 @@ The list must have no repeated name, a description on every tool, and every argu
   "sections": [
     {"title": "Greetings", "blocks": [
       {"type": "text", "text": "A line", "dim": false},
+      {"type": "select", "action": "set_mode", "label": "Mode", "value": "auto",
+       "options": [{"value": "auto", "label": "Automatic"}, {"value": "manual", "label": "Manual"}]},
       {"type": "switch", "action": "loud", "label": "Greet in capitals", "help": "optional", "on": true},
       {"type": "items", "empty": "Nothing here.", "rows": [
         {"id": "r1", "title": "A row", "subtitle": "optional", "badge": "optional",

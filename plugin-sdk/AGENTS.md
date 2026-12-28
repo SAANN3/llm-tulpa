@@ -67,6 +67,8 @@ Rules that decide whether it works:
 
 Hooks beyond tools (`configure`, `enable`, `disable`, `on_event`, `prompt_section`, `tab_layout`, `tab_action`, `tab_upload`, `http_request`, `user_deleted`) are listed in [`python/README.md`](./python/README.md); `host.subscribe` from `enable` is what makes `on_event` run. `examples/hello-world-python/main.py` uses most of them. A plugin that answers messages from a chat app uses `host.agent_reply` (`examples/telegram`). A plugin that stores data uses `[database]`, `migrations/*.sql` (append-only, new file per change) and `host.db_query/db_execute/db_batch` (`examples/skills`, `PROTOCOL.md`, "Database").
 
+Use `type = "enum"` with stable string values and display labels for fixed choices. Use a tab select for choices that vary by user. Preserve unavailable saved values until the user chooses a replacement. See [settings and tabs](GUIDE.md#5-settings-a-tab-a-prompt-section).
+
 ## Several files and packages
 
 Split freely. `python3 main.py` puts the folder of `main.py` first on the import path, so `from sizes import readable` finds `sizes.py` beside it, and a sub-package is a sub-folder with an `__init__.py`. `examples/python-deps` is a complete example.

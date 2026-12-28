@@ -1,7 +1,14 @@
-export type PropertyType = 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object'
+export interface EnumOption {
+    value: string
+    label: string
+}
+
+export type PropertyType = 'enum' | 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object'
 
 export interface PropertySchema {
     property_type: PropertyType
+    options?: EnumOption[]
+    default?: string
     items?: PropertyType | PropertySchema
     properties?: PropertyInfo[]
 }
@@ -24,6 +31,7 @@ export interface PluginInfo {
     plugin_name: string
     plugin_subname: string
     enabled: boolean
+    rejected_settings?: Record<string, unknown>
     settings: Record<string, unknown> | null
     /** What the plugin does, in one short line */
     summary: string
@@ -70,6 +78,7 @@ export interface TabRow {
 export type TabBlock =
     | { type: 'text'; text: string; dim: boolean }
     | { type: 'input'; action: string; label: string; value?: string; placeholder?: string | null; help?: string | null; password?: boolean; submit_label?: string | null; args?: Record<string, unknown> }
+    | { type: 'select'; action: string; label: string; help?: string | null; value: string; options: EnumOption[] }
     | { type: 'switch'; action: string; label: string; help: string | null; on: boolean }
     | { type: 'items'; empty: string; rows: TabRow[] }
     | { type: 'drop'; action: string; label: string; help: string | null; accept: string[] }

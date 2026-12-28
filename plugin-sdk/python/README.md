@@ -62,7 +62,9 @@ class Rows(Plugin):
 
 For manual declarations, `Param("rows", Array(Object([Param("name", "string", "Name")])), "Rows")` uses the same representation. Import `Array`, `Object` and `Param` from `tulpa_plugin`. The existing `Param(..., "array", ..., items="integer")` constructor is accepted and normalized to `Array("integer")`.
 
-These declarations describe object fields and arrays; enum choices, bounds, composition and recursive references are not supported. Argument validation remains the tool's responsibility. `X | None` makes an argument optional; it does not advertise a nullable JSON type.
+String choices can use `typing.Literal["auto", "manual"]` on a tool argument. For distinct display labels, import `Enum` and `EnumOption` from `tulpa_plugin` and pass `Enum(options, default="auto")` as the parameter type. The same options work in `Block.select(action, label, value, options)`. See [settings and tabs](../GUIDE.md#5-settings-a-tab-a-prompt-section).
+
+Bounds, composition and recursive references are not supported. Argument validation remains the tool's responsibility. `X | None` makes an argument optional; it does not advertise a nullable JSON type.
 
 
 ## Shipping a plugin

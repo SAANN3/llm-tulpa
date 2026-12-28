@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use crate::EnumOption;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -75,6 +76,15 @@ impl Section {
 pub enum Block {
     /// A line of text; `dim` draws it as a hint
     Text { text: String, dim: bool },
+    /// Sends the stable value, even when two labels are identical.
+    Select {
+        action: String,
+        label: String,
+        value: String,
+        options: Vec<EnumOption>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        help: Option<String>,
+    },
     /// A labeled switch. Sends its `action` with `{"on": bool}`.
     Switch {
         action: String,
@@ -119,6 +129,10 @@ impl Block {
         Block::Text { text: text.into(), dim: true }
     }
 
+    pub fn select(action: impl Into<String>, label: impl Into<String>, value: impl Into<String>, options: Vec<EnumOption>) -> Self {
+        Block::Select { action: action.into(), label: label.into(), value: value.into(), options, help: None }
+    }
+
     pub fn switch(action: impl Into<String>, label: impl Into<String>, on: bool) -> Self {
         Block::Switch { action: action.into(), label: label.into(), help: None, on }
     }
@@ -156,9 +170,9 @@ impl Block {
         Block::Drop { action: action.into(), label: label.into(), help: None, accept: accept.iter().map(|a| a.to_string()).collect() }
     }
 
-    /// A line of help under an input, switch or drop zone; nothing for the other blocks
+    /// A line of help under an input, select, switch or drop zone; nothing for the other blocks
     pub fn help(mut self, text: impl Into<String>) -> Self {
-        if let Block::Switch { help, .. } | Block::Drop { help, .. } | Block::Input { help, .. } = &mut self {
+        if let Block::Select { help, .. } | Block::Switch { help, .. } | Block::Drop { help, .. } | Block::Input { help, .. } = &mut self {
             *help = Some(text.into());
         }
         self
@@ -239,6 +253,13 @@ impl Row {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn select_keeps_an_unavailable_value() {
+        let block = Block::select("mode", "Mode", "old", vec![EnumOption::new("auto", "Automatic")]);
+        assert_eq!(json!(block), json!({"type":"select","action":"mode","label":"Mode","value":"old",
+            "options":[{"value":"auto","label":"Automatic"}]}));
+    }
 
     #[test]
     fn input_parameters_and_action_context_are_preserved() {

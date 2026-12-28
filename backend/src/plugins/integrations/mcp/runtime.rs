@@ -18,7 +18,7 @@ use super::store::{Server, ServerStore, StoreError};
 use crate::plugins::external::spec::valid_tool_name;
 use crate::services::process::{command_env, detach, kill_process_tree};
 use crate::services::tools::ToolControl;
-use crate::tools::base::{PropertyInfo, PropertyType, Tool, ToolContext, ToolError};
+use crate::tools::base::{EnumOption, PropertyInfo, PropertyType, Tool, ToolContext, ToolError};
 
 struct Spec {
     local_name: String,
@@ -225,7 +225,7 @@ fn local_specs(server: &str, tools: Vec<rmcp::model::Tool>) -> Vec<Spec> {
     specs
 }
 
-/// `enum`, `oneOf` and the other keywords `PropertyType` has no field for are dropped. A property whose type is none of the six becomes a string.
+/// `oneOf` and the other keywords `PropertyType` has no field for are dropped. A property whose type is none of the six becomes a string.
 fn properties_from_schema(schema: &Value) -> Vec<PropertyInfo> {
     let Some(properties) = schema.get("properties").and_then(Value::as_object) else { return vec![] };
     let required: HashSet<&str> = schema
@@ -245,6 +245,17 @@ fn properties_from_schema(schema: &Value) -> Vec<PropertyInfo> {
 }
 
 fn property_type(spec: &Value) -> PropertyType {
+    if matches!(spec.get("type").and_then(Value::as_str), Some("string") | None) {
+        if let Some(values) = spec.get("enum").and_then(Value::as_array) {
+            let options: Vec<_> = values.iter().filter_map(Value::as_str)
+                .map(|s| EnumOption { value: s.into(), label: s.into() }).collect();
+            if options.len() == values.len() && EnumOption::check(&options, None).is_ok() {
+                let default = spec.get("default").and_then(Value::as_str)
+                    .filter(|s| EnumOption::accepts(&options, s)).map(str::to_owned);
+                return PropertyType::Enum { options, default };
+            }
+        }
+    }
     match spec.get("type").and_then(Value::as_str) {
         Some("number") => PropertyType::Number,
         Some("integer") => PropertyType::Integer,

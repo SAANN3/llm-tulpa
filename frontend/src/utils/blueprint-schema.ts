@@ -3,6 +3,7 @@ import type {PropertySchema} from '../api/plugins/types'
 
 export const emptyLiteral = (schema: PropertySchema): Literal => {
     switch (schema.property_type) {
+        case 'enum': return schema.default ?? ''
         case 'string': return ''
         case 'integer': case 'number': return 0
         case 'boolean': return false

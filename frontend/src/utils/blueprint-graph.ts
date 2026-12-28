@@ -1,5 +1,5 @@
 import type {ControlEdge, InputBinding, Literal, NodeDescriptor, NodeKind, PluginNodeDefinition, Workflow, WorkflowNode} from '../api/blueprints/types'
-import type {PropertySchema} from '../api/plugins/types'
+import {literalBinding} from './blueprint-schema'
 import {inputBindings, type DataLink, type DataReference} from './blueprint-node-view'
 
 export interface GraphPoint {x: number; y: number}
@@ -13,16 +13,6 @@ export const graphId = (prefix: string): string =>
     `${prefix}-${Array.from(crypto.getRandomValues(new Uint32Array(4)), part => part.toString(16)).join('')}`
 
 export const literal = (value: Literal): InputBinding => ({source: 'literal', value})
-
-const initialValue = (schema: PropertySchema): Literal => {
-    switch (schema.property_type) {
-        case 'string': return ''
-        case 'integer': case 'number': return 0
-        case 'boolean': return false
-        case 'array': return []
-        case 'object': return Object.fromEntries((schema.properties ?? []).filter(item => item.required).map(item => [item.name, initialValue(item)]))
-    }
-}
 
 const defaultKind = (type: NodeDescriptor['kind'], workflow: Workflow): NodeKind => {
     switch (type) {
@@ -52,7 +42,7 @@ export const createGraphNode = (choice: NodeChoice, position: GraphPoint, workfl
     const kind: NodeKind = choice.type === 'builtin' ? defaultKind(choice.definition.kind, workflow) : {
         type: 'plugin', plugin_name: choice.definition.plugin_name, plugin_subname: choice.definition.plugin_subname,
         node_type: choice.definition.node_type, version: choice.definition.version,
-        arguments: Object.fromEntries(choice.definition.inputs.filter(input => input.required).map(input => [input.name, literal(initialValue(input))])),
+        arguments: Object.fromEntries(choice.definition.inputs.filter(input => input.required).map(input => [input.name, literalBinding(input)])),
     }
     return {id: graphId('node'), name: definition.title, position, kind}
 }

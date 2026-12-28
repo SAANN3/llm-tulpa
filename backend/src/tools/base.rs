@@ -280,10 +280,40 @@ pub struct PropertyInfo {
     pub required: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+pub struct EnumOption {
+    pub value: String,
+    pub label: String,
+}
+
+impl EnumOption {
+    pub fn check(options: &[Self], default: Option<&str>) -> Result<(), String> {
+        let mut values = std::collections::HashSet::new();
+        if options.is_empty() || options.iter().any(|o| {
+            o.label.trim().is_empty() || o.value.trim().is_empty() || !values.insert(o.value.as_str())
+        }) {
+            return Err("enum needs nonempty labels and unique, nonempty values".into());
+        }
+        if default.is_some_and(|value| !values.contains(value)) {
+            return Err("enum default is not an available value".into());
+        }
+        Ok(())
+    }
+
+    pub fn accepts(options: &[Self], value: &str) -> bool {
+        options.iter().any(|option| option.value == value)
+    }
+}
+
 /// Parameter types; containers own their contents so unrelated types cannot carry array or object fields.
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "property_type", rename_all = "lowercase")]
 pub enum PropertyType {
+    Enum {
+        options: Vec<EnumOption>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        default: Option<String>,
+    },
     String,
     Number,
     Integer,
@@ -298,6 +328,44 @@ pub enum PropertyType {
         #[schema(no_recursion)]
         properties: Vec<PropertyInfo>,
     },
+}
+
+impl PropertyType {
+    pub fn check_options(&self) -> Result<(), String> {
+        match self {
+            Self::Enum { options, default } => EnumOption::check(options, default.as_deref()),
+            Self::Array { items } => items.check_options(),
+            Self::Object { properties } => properties.iter().try_for_each(|p| p.property_type.check_options()),
+            _ => Ok(()),
+        }
+    }
+
+    // Only constrain choices here. Existing tools deserialize their other arguments themselves.
+    pub fn check_choice(&self, value: &Value) -> Result<(), String> {
+        match self {
+            Self::Enum { options, .. } if !value.as_str().is_some_and(|s| EnumOption::accepts(options, s)) =>
+                Err("choose an available value".into()),
+            Self::Array { items } => {
+                for (i, item) in value.as_array().into_iter().flatten().enumerate() {
+                    items.check_choice(item).map_err(|e| format!("[{i}]: {e}"))?;
+                }
+                Ok(())
+            }
+            Self::Object { properties } => PropertyInfo::check_choices(properties, value),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl PropertyInfo {
+    pub fn check_choices(properties: &[Self], data: &Value) -> Result<(), String> {
+        for property in properties {
+            if let Some(value) = data.get(&property.name) {
+                property.property_type.check_choice(value).map_err(|e| format!("{}: {e}", property.name))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn deserialize_item_type<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Box<PropertyType>, D::Error> {
@@ -331,7 +399,7 @@ fn item_type_schema() -> utoipa::openapi::Schema {
 // Existing settings clients read primitive array items as strings.
 fn serialize_item_type<S: Serializer>(kind: &PropertyType, serializer: S) -> Result<S::Ok, S::Error> {
     match kind {
-        PropertyType::Array { .. } | PropertyType::Object { .. } => kind.serialize(serializer),
+        PropertyType::Enum { .. } | PropertyType::Array { .. } | PropertyType::Object { .. } => kind.serialize(serializer),
         _ => serializer.serialize_str(&kind.to_string()),
     }
 }
@@ -339,7 +407,7 @@ fn serialize_item_type<S: Serializer>(kind: &PropertyType, serializer: S) -> Res
 impl fmt::Display for PropertyType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let s = match self {
-            PropertyType::String => "string",
+            PropertyType::String | PropertyType::Enum { .. } => "string",
             PropertyType::Number => "number",
             PropertyType::Integer => "integer",
             PropertyType::Boolean => "boolean",

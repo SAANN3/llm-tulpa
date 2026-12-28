@@ -4,11 +4,12 @@
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use crate::tools::base::{PropertyInfo, PropertyType};
+use crate::tools::base::{EnumOption, PropertyInfo, PropertyType};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ParamType {
+    Enum { options: Vec<EnumOption>, default: Option<String> },
     String,
     Number,
     Integer,
@@ -26,6 +27,7 @@ pub enum ParamType {
 impl ParamType {
     fn word(&self) -> &'static str {
         match self {
+            ParamType::Enum { .. } => "enum",
             ParamType::String => "string",
             ParamType::Number => "number",
             ParamType::Integer => "integer",
@@ -37,6 +39,7 @@ impl ParamType {
 
     fn property_type(&self) -> PropertyType {
         match self {
+            ParamType::Enum { options, default } => PropertyType::Enum { options: options.clone(), default: default.clone() },
             ParamType::String => PropertyType::String,
             ParamType::Number => PropertyType::Number,
             ParamType::Integer => PropertyType::Integer,
@@ -183,6 +186,7 @@ pub fn check_params(owner: &str, params: &[ParamSpec]) -> Result<(), String> {
 
 fn check_type(owner: &str, kind: &ParamType) -> Result<(), String> {
     match kind {
+        ParamType::Enum { options, default } => EnumOption::check(options, default.as_deref()).map_err(|e| format!("{owner}: {e}")),
         ParamType::Array { items } => check_type(owner, items),
         ParamType::Object { properties } => check_params(owner, properties),
         _ => Ok(()),
@@ -191,6 +195,7 @@ fn check_type(owner: &str, kind: &ParamType) -> Result<(), String> {
 
 fn fits(kind: &ParamType, value: &Value) -> bool {
     match kind {
+        ParamType::Enum { options, .. } => value.as_str().is_some_and(|s| EnumOption::accepts(options, s)),
         ParamType::String => value.is_string(),
         ParamType::Number => value.is_number(),
         ParamType::Integer => value.is_i64() || value.is_u64(),

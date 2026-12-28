@@ -3,8 +3,25 @@
 use serde::{Serialize, Serializer};
 
 #[derive(Clone, Debug, Serialize)]
+pub struct EnumOption {
+    pub value: String,
+    pub label: String,
+}
+
+impl EnumOption {
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        Self { value: value.into(), label: label.into() }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum ParamType {
+    Enum {
+        options: Vec<EnumOption>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        default: Option<String>,
+    },
     String,
     Number,
     Integer,
@@ -147,6 +164,13 @@ impl ToolSpec {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn enum_items_keep_labels_and_defaults() {
+        let kind = ParamType::Enum { options: vec![EnumOption::new("auto", "Automatic")], default: Some("auto".into()) };
+        let wire = json!(Param::array("modes", kind, "Modes"));
+        assert_eq!(wire["items"], json!({"type":"enum","options":[{"value":"auto","label":"Automatic"}],"default":"auto"}));
+    }
 
     #[test]
     fn recursive_types_preserve_primitive_array_declarations() {

@@ -203,6 +203,7 @@ fn input(value: &Input, nodes: &HashSet<&str>, depth: usize) -> Result<(), Strin
 fn property_type(kind: &PropertyType, depth: usize) -> Result<(), String> {
     if depth > 32 { return Err("variable type nesting is too deep".into()); }
     match kind {
+        PropertyType::Enum { .. } => kind.check_options()?,
         PropertyType::Array { items } => property_type(items, depth + 1)?,
         PropertyType::Object { properties } => {
             let mut names = HashSet::new();

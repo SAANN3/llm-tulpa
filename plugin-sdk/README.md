@@ -15,6 +15,8 @@ plugin-sdk/
     skills/            the built-in skills plugin as an external one: database, uploads, folder approvals
 ```
 
+See [settings and tabs](GUIDE.md#5-settings-a-tab-a-prompt-section) for string enums, labelled options and per-user selects. The same choices work in tool and blueprint parameters via Rust `ParamType::Enum` or Python `Enum`.
+
 ## Try the example
 
 ```bash

@@ -82,6 +82,7 @@ impl ToolService {
         let tool = self.get_tool(ctx.user_id, function_name).await.ok_or_else(|| {
             ToolError::FailedUnknown(format!("no tool named '{function_name}'"))
         })?;
+        PropertyInfo::check_choices(&tool.required_properties(), &data).map_err(ToolError::FailedUnknown)?;
         tool.call_untyped(data, ctx).await
     }
 
@@ -127,6 +128,9 @@ impl ToolService {
         let mut incoming = HashSet::new();
         for tool in &tools {
             let name = tool.function_name();
+            for property in tool.required_properties() {
+                property.property_type.check_options().map_err(ToolServiceError::InvalidSchema)?;
+            }
             if !incoming.insert(name) {
                 return Err(ToolServiceError::Collision(name.to_string()));
             }
@@ -208,6 +212,7 @@ impl ToolControl {
 
 #[derive(Debug)]
 pub enum ToolServiceError {
+    InvalidSchema(String),
     Collision(String),
     Inactive,
 }
@@ -216,6 +221,7 @@ impl std::fmt::Display for ToolServiceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ToolServiceError::Inactive => write!(f, "the plugin is no longer enabled, or its process has exited"),
+            ToolServiceError::InvalidSchema(reason) => f.write_str(reason),
             ToolServiceError::Collision(name) => write!(f, "tool name '{name}' is already registered"),
         }
     }

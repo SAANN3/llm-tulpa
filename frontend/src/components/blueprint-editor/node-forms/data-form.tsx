@@ -1,3 +1,4 @@
+import {EnumSelect} from '../../enum-select'
 import {useState} from 'react'
 import type {InputBinding, Literal, NodeCatalog, NodeOf, Operation, Workflow, WorkflowNode} from '../../../api/blueprints/types'
 import type {PropertySchema} from '../../../api/plugins/types'
@@ -26,6 +27,7 @@ const withOperation = (operation: Operation, type: Operation['type']): Operation
 
 const literalMatches = (value: Literal, schema: PropertySchema): boolean => {
     switch (schema.property_type) {
+        case 'enum':
         case 'string': return typeof value === 'string'
         case 'number': return typeof value === 'number'
         case 'integer': return typeof value === 'number' && Number.isInteger(value)
@@ -37,6 +39,9 @@ const literalMatches = (value: Literal, schema: PropertySchema): boolean => {
 
 const InitialValue = ({value, schema, onChange}: {value: Literal; schema: PropertySchema; onChange: (value: Literal) => void}) => {
     const [draft, setDraft] = useState<string | null>(null)
+    if (schema.property_type === 'enum') {
+        return <EnumSelect value={String(value)} options={schema.options ?? []} onChosen={onChange}/>
+    }
     const shown = draft ?? (typeof value === 'string' && schema.property_type === 'string' ? value : JSON.stringify(value))
     return (
         <Input text={shown} onChanged={text => {

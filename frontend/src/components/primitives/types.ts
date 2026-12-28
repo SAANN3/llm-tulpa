@@ -63,6 +63,8 @@ export interface TextFieldProps {
 
 export interface SelectProps {
   readonly values: string[]
+  labelFor?: (value: string) => string
+  disabled?: boolean
   selected?: string
   onChosen: (value: string) => void
 }

@@ -4,6 +4,7 @@ import type {InputBinding, NodeCatalog, Workflow} from '../../../api/blueprints/
 import type {PropertyInfo, PropertySchema, PropertyType} from '../../../api/plugins/types'
 import {schemaAccepts, type Accepted} from '../../../utils/blueprint-accepts'
 import {literalBinding} from '../../../utils/blueprint-schema'
+import {EnumSelect} from '../../enum-select'
 import {InputBindingEditor} from '../input-binding-editor'
 import {Button, Checkbox, Div, Input, Select} from '../../primitives'
 
@@ -33,11 +34,38 @@ export const Binding = ({name, input, workflow, catalog, nodeId, accepts, onChan
     <InputBindingEditor name={name} input={input} workflow={workflow} catalog={catalog} nodeId={nodeId} accepts={accepts} onChange={onChange}/>
 )
 
-const TYPES: PropertyType[] = ['string', 'number', 'integer', 'boolean', 'array', 'object']
+const TYPES: PropertyType[] = ['string', 'enum', 'number', 'integer', 'boolean', 'array', 'object']
+
+const EnumFields = ({schema, onChange}: {schema: PropertySchema; onChange: (schema: PropertySchema) => void}) => {
+    const options = schema.options ?? []
+    const update = (index: number, patch: Partial<typeof options[number]>) => {
+        onChange({...schema, options: options.map((item, i) => i === index ? {...item, ...patch} : item)})
+    }
+    return (
+        <Div className="blueprint-form__keys">
+            {options.map((option, index) => (
+                <Div key={index}>
+                    <Input placeholder="Value" text={option.value} onChanged={value => update(index, {value})}/>
+                    <Input placeholder="Label" text={option.label} onChanged={label => update(index, {label})}/>
+                    <Button variant="secondary" text="Remove" onClicked={() => onChange({
+                        ...schema, options: options.filter((_, i) => i !== index),
+                    })}/>
+                </Div>
+            ))}
+            <Button variant="secondary" text="Add option" onClicked={() => onChange({
+                ...schema, options: [...options, {value: '', label: ''}],
+            })}/>
+            <span>Default</span>
+            <EnumSelect optional options={options.filter(option => option.value && option.label)} value={schema.default ?? ''}
+                        onChosen={value => onChange({...schema, default: value || undefined})}/>
+        </Div>
+    )
+}
 
 export const SchemaEditor = ({schema, onChange, depth = 0}: {schema: PropertySchema; onChange: (schema: PropertySchema) => void; depth?: number}) => {
     const setType = (property_type: string) => {
         const next: PropertySchema = {property_type: property_type as PropertyType}
+        if (property_type === 'enum') next.options = [{value: '', label: ''}]
         if (property_type === 'array') next.items = 'string'
         if (property_type === 'object') next.properties = []
         onChange(next)
@@ -47,6 +75,7 @@ export const SchemaEditor = ({schema, onChange, depth = 0}: {schema: PropertySch
     return (
         <Div className="blueprint-form__schema">
             <Select values={TYPES} selected={schema.property_type} onChosen={setType}/>
+            {schema.property_type === 'enum' ? <EnumFields schema={schema} onChange={onChange}/> : null}
             {schema.property_type === 'array' && depth < 4 ? (
                 <SchemaEditor schema={itemSchema(schema.items)} depth={depth + 1}
                               onChange={items => onChange({...schema, items})}/>
@@ -62,7 +91,7 @@ export const SchemaEditor = ({schema, onChange, depth = 0}: {schema: PropertySch
                             }}/>
                             <SchemaEditor schema={property} depth={depth + 1} onChange={next => {
                                 const properties = [...(schema.properties ?? [])]
-                                properties[index] = {...property, ...next, name: property.name, description: property.description, required: property.required}
+                                properties[index] = {...next, name: property.name, description: property.description, required: property.required}
                                 onChange({...schema, properties})
                             }}/>
                             <Button variant="secondary" text="Remove" onClicked={() => {

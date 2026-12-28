@@ -6,6 +6,7 @@ import {Button, Div, Label, ToggleSwitch} from './primitives'
 import {ConfirmPopup} from './popups/base/confirm-popup.tsx'
 import {Popup} from './popups/base/popup.tsx'
 import {DropZone} from './drop-zone.tsx'
+import {EnumSelect} from './enum-select'
 import {PluginTabInput} from './plugin-tab-input.tsx'
 import {SettingsRow, SettingsSection} from './settings-fields.tsx'
 
@@ -64,6 +65,13 @@ export const PluginTab = ({pluginName, pluginSubname}: PluginTabProps) => {
                 return (
                     <SettingsRow key={at} label={block.label} help={block.help ?? undefined}>
                         <ToggleSwitch toggled={block.on} disabled={busy} onToggled={(on) => void act(block.action, {on})}/>
+                    </SettingsRow>
+                )
+            case 'select':
+                return (
+                    <SettingsRow key={at} label={block.label} help={block.help ?? undefined}>
+                        <EnumSelect options={block.options} value={block.value} disabled={busy}
+                                    onChosen={value => void act(block.action, {value})}/>
                     </SettingsRow>
                 )
             case 'input':

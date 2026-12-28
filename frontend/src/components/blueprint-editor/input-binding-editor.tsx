@@ -1,5 +1,6 @@
 import {useState} from 'react'
 import type {InputBinding, NodeCatalog, Workflow} from '../../api/blueprints/types'
+import {EnumSelect} from '../enum-select'
 import {compatiblePorts, emptyBinding, fits, integerOnly, literalChoices, portInfo, schemaAccepts, type Accepted} from '../../utils/blueprint-accepts'
 import {literal} from '../../utils/blueprint-graph'
 import {nodeView} from '../../utils/blueprint-node-view'
@@ -53,7 +54,7 @@ export const InputBindingEditor = ({name, input, workflow, catalog, nodeId, onCh
     const choose = (choice: string) => {
         if (choice === source) return
         switch (choice) {
-            case 'Text': onChange(literal('')); break
+            case 'Text': onChange(literal(accepts?.choice?.default ?? '')); break
             case 'Number': onChange(literal(0)); break
             case 'Boolean': onChange(literal(false)); break
             case 'Null': onChange(literal(null)); break
@@ -105,7 +106,8 @@ export const InputBindingEditor = ({name, input, workflow, catalog, nodeId, onCh
                 <Select values={choices} selected={source} onChosen={choose}/>
             </Div>
             {input.source === 'literal' && !collection ? (
-                typeof input.value === 'string' ? <Input text={input.value} onChanged={text => onChange(literal(text))}/>
+                accepts?.choice ? <EnumSelect value={String(input.value)} options={accepts.choice.options ?? []} onChosen={value => onChange(literal(value))}/>
+                    : typeof input.value === 'string' ? <Input text={input.value} onChanged={text => onChange(literal(text))}/>
                     : typeof input.value === 'number' ? <NumericValue value={input.value} onChange={value => {
                         if (integerOnly(accepts) && !Number.isInteger(value)) return
                         onChange(literal(value))

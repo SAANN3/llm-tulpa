@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Added
+- Plugins can offer labelled choices in owner settings and per-user tabs. Tool arguments and blueprint nodes support the same string choices. Saved choices that disappear after an update are marked unavailable.
 - `chat.remember` saves one fact the user asked to keep into the same memory a summary writes (who they are, how they like things done, or something else lasting). It only keeps a sentence that rests on their own words in that chat. The fact shows up in a new chat, and in this one after the next summary.
 - The Skills tab has a switch for each user. Off, the default, the model reads a skill into the chat, where a summary can drop it. On, opening a skill stores it in the plugin's own table and adds it to that chat's instructions, so it stays after a summary; the model re-reads the chat once when a skill is pinned or removed. A plugin's prompt section is asked for one chat, so it can differ per chat.
 - The chat header's context bar marks where the chat is summarized. Settings → Behaviour → Summarize at chooses that point: a percentage of how full the window is, or a token count kept free at the end of it (31,000 on a 100,000 window summarizes at 69,000). An account that already existed keeps 70% of the window; a new one keeps 30,000 tokens free. Schema version 35.

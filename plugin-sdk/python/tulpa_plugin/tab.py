@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .spec import EnumOption
+
 
 class Row:
     """A row of an `items` block, identified by `id` in what its controls send back"""
@@ -65,6 +67,15 @@ class Block:
     def switch(cls, action: str, label: str, on: bool, help: str | None = None) -> "Block":
         """A labeled switch. Sends its `action` with `{"on": bool}`."""
         data: dict[str, Any] = {"type": "switch", "action": action, "label": label, "on": on}
+        if help is not None:
+            data["help"] = help
+        return cls(data)
+
+    @classmethod
+    def select(cls, action: str, label: str, value: str, options: list[EnumOption], help: str | None = None) -> "Block":
+        """Sends the selected value as {"value": "..."}."""
+        data: dict[str, Any] = {"type": "select", "action": action, "label": label, "value": value,
+                                "options": [option.to_json() for option in options]}
         if help is not None:
             data["help"] = help
         return cls(data)

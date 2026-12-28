@@ -56,6 +56,31 @@ It is already where plugins live, so restart the backend, or call `POST /api/plu
 
 Each is a few lines. A setting is a `[[settings]]` table in the manifest (the owner gets the form) and arrives in `configure(self, settings, host)`; a tab is a `[tab]` table and `tab_layout`/`tab_action` that answer with a `Tab`; a prompt section is `prompt_section(user_id, tools)`. `examples/hello-world-python/main.py` has all three, and `python/README.md` lists every hook.
 
+For a fixed list of owner settings, declare the choices in the manifest.
+
+```toml
+[[settings]]
+name = "mode"
+type = "enum"
+description = "When to synchronize"
+required = true
+default = "auto"
+options = [{value = "auto", label = "Automatic"}, {value = "manual", label = "Manual"}]
+```
+
+For a per-user list, return a select from the tab. Build the options for that user and give each select a distinct action. Save `args["value"]` for the caller and return the updated layout. Keep the saved value in the layout even if it is no longer offered.
+
+```python
+from tulpa_plugin import Block, EnumOption
+options = [EnumOption("auto", "Automatic"), EnumOption("manual", "Manual")]
+control = Block.select("set_mode", "Mode", saved_mode, options)
+```
+
+```rust
+let options = vec![EnumOption::new("auto", "Automatic"), EnumOption::new("manual", "Manual")];
+let control = Block::select("set_mode", "Mode", saved_mode, options);
+```
+
 ## 6. Share it
 
 Pack the folder into a `.tulpa` file with `python3 plugin-sdk/python/pack.py notes/shout` (it names the file from the manifest, leaves out `target/`, `.venv/` and caches, and copies the Python SDK in if the plugin does not carry it), or put it in a git repository. On the Plugins page's Install tab the owner drops the file or gives the address, reads what is in it (the manifest, the commands that will run, the files) and installs it. A plugin of kind `source` that needs building names the command in `build`, and a plugin that needs something on the machine (a program, a library) says how to check for it in `check`, so the owner is told what is missing instead of a failed start.

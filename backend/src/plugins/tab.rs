@@ -7,6 +7,8 @@
 //! switch of their own), and a drop zone for files. A plugin that needs more adds a block here and the one component learns
 //! to draw it.
 
+use super::base::PluginError;
+use crate::tools::base::EnumOption;
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -44,6 +46,35 @@ pub struct TabLayout {
     pub popup: Option<TabPopup>,
 }
 
+impl TabLayout {
+    fn selections(&self) -> impl Iterator<Item = (&str, &[EnumOption])> {
+        self.sections.iter().flat_map(|s| &s.blocks).filter_map(|block| match block {
+            Block::Select { action, options, .. } => Some((action.as_str(), options.as_slice())),
+            _ => None,
+        })
+    }
+
+    pub fn checked(self) -> Result<Self, PluginError> {
+        let mut actions = std::collections::HashSet::new();
+        for (action, options) in self.selections() {
+            if action.trim().is_empty() || !actions.insert(action) {
+                return Err(PluginError::InvalidState("select actions must be nonempty and unique".into()));
+            }
+            EnumOption::check(options, None).map_err(PluginError::InvalidState)?;
+        }
+        Ok(self)
+    }
+
+    pub fn check_selection(&self, action: &str, args: &Value) -> Result<(), PluginError> {
+        for (name, options) in self.selections() {
+            if action == name && !args.get("value").and_then(Value::as_str).is_some_and(|s| EnumOption::accepts(options, s)) {
+                return Err(PluginError::InvalidState(format!("{name}: choose an available value")));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct Section {
     pub title: Option<String>,
@@ -60,6 +91,13 @@ pub struct TabPopup {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Block {
+    Select {
+        action: String,
+        label: String,
+        help: Option<String>,
+        value: String,
+        options: Vec<EnumOption>,
+    },
     /// A line of text; `dim` draws it as a hint
     Text {
         text: String,

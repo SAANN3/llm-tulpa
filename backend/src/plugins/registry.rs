@@ -16,6 +16,7 @@ use super::base::{Plugin, PluginBuilder, PluginError};
 use super::env::{PluginEnv, PluginHost};
 use super::schema::{self, PluginSchema};
 use super::tab::{valid_tab_id, PluginTab, TabFile, TabLayout, RESERVED_TAB_IDS};
+use crate::tools::base::{PropertyInfo, PropertyType};
 use crate::services::error::ErrorService;
 use crate::services::plugin_settings_store::{PluginSettingsStore, PluginSettingsStoreErrors};
 use crate::services::tools::ToolService;
@@ -36,6 +37,10 @@ pub struct PluginInfo {
     pub enabled: bool,
     #[schema(value_type = Object)]
     pub settings: Option<Value>,
+    /// Owner-only recovery data. Rejected settings do not make a plugin ready to enable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Object)]
+    pub rejected_settings: Option<Value>,
     /// What the plugin does, in one short line
     pub summary: String,
     /// Whether the plugin has chats of its own, so a model can be chosen for them
@@ -55,6 +60,7 @@ pub struct PluginModelInfo {
 }
 
 struct PluginEntry {
+    rejected_settings: Option<Value>,
     /// Kept alongside the live instance so a settings change can rebuild it later
     /// (see `PluginBuilder::build`) without the registry needing to know anything
     /// plugin-type-specific.
@@ -118,6 +124,22 @@ impl PluginRegistry {
         let _ = plugin.on_disabled().await;
         env.tools.end_instance().await;
         env.events.end_instance().await;
+    }
+
+    fn prepare_settings(schema: &[PropertyInfo], settings: &mut Value) -> Result<(), PluginError> {
+        for field in schema {
+            if let PropertyType::Enum { default, .. } = &field.property_type {
+                if settings.get(&field.name).is_none() {
+                    if let Some(value) = default {
+                        let object = settings.as_object_mut().ok_or_else(|| PluginError::InvalidState("expected settings object".into()))?;
+                        object.insert(field.name.clone(), Value::String(value.clone()));
+                    } else if field.required {
+                        return Err(PluginError::InvalidState(format!("setting '{}' is required", field.name)));
+                    }
+                }
+            }
+        }
+        PropertyInfo::check_choices(schema, settings).map_err(PluginError::InvalidState)
     }
 
     async fn activate(plugin: &Arc<dyn Plugin>, env: &PluginEnv) -> Result<(), PluginError> {
@@ -214,8 +236,12 @@ impl PluginRegistry {
         // would otherwise be stuck permanently unconfigured (`plugin: None`), since
         // nothing would ever call `update_settings` for it to produce the `Some` this
         // needs to build an instance and become enableable.
-        let initial_settings = initial_settings.or_else(|| {
-            builder.settings_schema().is_empty().then(|| Value::Object(Default::default()))
+        let schema = builder.settings_schema();
+        for field in &schema {
+            field.property_type.check_options().map_err(PluginError::InvalidState)?;
+        }
+        let mut initial_settings = initial_settings.or_else(|| {
+            schema.is_empty().then(|| Value::Object(Default::default()))
         });
 
         if enabled && initial_settings.is_none() {
@@ -229,8 +255,11 @@ impl PluginRegistry {
         // unconfigured and disabled, and its settings form can be filled in again. What's
         // stored is left as it was, not overwritten with nothing.
         let mut restore_failed = false;
-        let (plugin, router) = match initial_settings.clone() {
-            Some(settings) => match builder.build(settings, &env).await {
+        let (plugin, router) = match initial_settings.as_mut() {
+            Some(settings) => match async {
+                Self::prepare_settings(&schema, settings)?;
+                builder.build(settings.clone(), &env).await
+            }.await {
                 Ok(plugin) => {
                     let router = plugin.api_router();
                     (Some(plugin), Some(router))
@@ -271,12 +300,13 @@ impl PluginRegistry {
                         let _ = self.store.set(&plugin_name, &plugin_subname, settings, enabled).await;
                     }
                     let key = Self::key(&plugin_name, &plugin_subname);
-                    self.entries.write().await.insert(key, PluginEntry { builder, env, plugin: Some(plugin.clone()), router, enabled });
+                    self.entries.write().await.insert(key, PluginEntry { rejected_settings: None, builder, env, plugin: Some(plugin.clone()), router, enabled });
                     return Err(PluginError::from(e));
                 }
             }
         }
 
+        let rejected_settings = if restore_failed { initial_settings.take() } else { None };
         // Only persisted when there's actually something to persist — a plugin
         // registered with no settings at all (from either source) has nothing to write.
         if let Some(settings) = initial_settings.filter(|_| !restore_failed && !left_off) {
@@ -290,7 +320,7 @@ impl PluginRegistry {
         }
 
         let key = Self::key(&plugin_name, &plugin_subname);
-        self.entries.write().await.insert(key, PluginEntry { builder, env, plugin, router, enabled });
+        self.entries.write().await.insert(key, PluginEntry { rejected_settings, builder, env, plugin, router, enabled });
         Ok(())
     }
 
@@ -434,6 +464,8 @@ impl PluginRegistry {
             PluginError::NotFound(format!("no such plugin {plugin_name}/{plugin_subname}"))
         })?;
 
+        let mut settings = settings;
+        Self::prepare_settings(&entry.builder.settings_schema(), &mut settings)?;
         let was_enabled = entry.enabled;
         let old_settings = entry.plugin.as_ref().map(|p| p.settings_value());
 
@@ -455,6 +487,7 @@ impl PluginRegistry {
         }
 
         let plugin = entry.builder.build(settings.clone(), &entry.env).await?;
+        entry.rejected_settings = None;
         entry.router = Some(plugin.api_router());
         entry.plugin = Some(plugin.clone());
 
@@ -616,6 +649,7 @@ impl PluginRegistry {
                 plugin_name: key.0.clone(),
                 plugin_subname: key.1.clone(),
                 enabled: entry.enabled,
+                rejected_settings: entry.rejected_settings.clone(),
                 settings: entry.plugin.as_ref().map(|plugin| plugin.settings_value()),
                 summary: entry.builder.summary().to_string(),
                 uses_agent: entry.builder.uses_agent(),
@@ -659,15 +693,18 @@ impl PluginRegistry {
     }
 
     pub async fn tab_layout(&self, plugin_name: &str, plugin_subname: &str, user_id: i64) -> Result<TabLayout, PluginError> {
-        self.with_tab(plugin_name, plugin_subname).await?.tab_layout(user_id).await
+        self.with_tab(plugin_name, plugin_subname).await?.tab_layout(user_id).await?.checked()
     }
 
     pub async fn tab_action(&self, plugin_name: &str, plugin_subname: &str, user_id: i64, action: &str, args: Value) -> Result<TabLayout, PluginError> {
-        self.with_tab(plugin_name, plugin_subname).await?.tab_action(user_id, action, args).await
+        let plugin = self.with_tab(plugin_name, plugin_subname).await?;
+        // Options may depend on the user and may have changed since the tab was opened.
+        plugin.tab_layout(user_id).await?.check_selection(action, &args)?;
+        plugin.tab_action(user_id, action, args).await?.checked()
     }
 
     pub async fn tab_upload(&self, plugin_name: &str, plugin_subname: &str, user_id: i64, action: &str, row: Option<String>, files: Vec<TabFile>) -> Result<TabLayout, PluginError> {
-        self.with_tab(plugin_name, plugin_subname).await?.tab_upload(user_id, action, row, files).await
+        self.with_tab(plugin_name, plugin_subname).await?.tab_upload(user_id, action, row, files).await?.checked()
     }
 
     /// Runs `req` through a plugin's own `api_router()`, with `req`'s path already relative to

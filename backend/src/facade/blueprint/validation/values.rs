@@ -18,6 +18,7 @@ const MAX_INFERENCE_DEPTH: usize = 128;
 #[derive(Clone)]
 pub(super) struct Shape {
     pub kind: ValueType,
+    pub text: Option<String>,
     pub items: Vec<Shape>,
     pub fields: BTreeMap<String, Shape>,
 }
@@ -29,6 +30,7 @@ impl Shape {
     pub fn scalar(kind: ValueType) -> Self {
         Self {
             kind,
+            text: None,
             items: vec![],
             fields: BTreeMap::new(),
         }
@@ -37,21 +39,22 @@ impl Shape {
         match value {
             PropertyType::Object { properties } if properties.is_empty() => Self::scalar(ValueType::Dynamic),
             PropertyType::Object { properties } => Self {
-                kind: ValueType::Object, items: vec![], fields: properties.iter().map(|p| (p.name.clone(), Self::property(&p.property_type))).collect(),
+                text: None, kind: ValueType::Object, items: vec![], fields: properties.iter().map(|p| (p.name.clone(), Self::property(&p.property_type))).collect(),
             },
-            PropertyType::Array { items } => Self { kind: ValueType::Array, items: vec![Self::property(items)], fields: BTreeMap::new() },
+            PropertyType::Array { items } => Self { text: None, kind: ValueType::Array, items: vec![Self::property(items)], fields: BTreeMap::new() },
             _ => Self::scalar(ValueType::from(value)),
         }
     }
     pub fn literal(value: &Literal) -> Self {
         match value {
+            Literal::String(text) => Self { text: Some(text.clone()), ..Self::scalar(ValueType::String) },
             Literal::Array(items) => Self {
-                kind: ValueType::Array,
+                text: None, kind: ValueType::Array,
                 items: items.iter().map(Self::literal).collect(),
                 fields: BTreeMap::new(),
             },
             Literal::Object(fields) => Self {
-                kind: ValueType::Object,
+                text: None, kind: ValueType::Object,
                 items: vec![],
                 fields: fields
                     .iter()
@@ -100,7 +103,7 @@ impl<'a, 'b> Values<'a, 'b> {
                 }
             }
             Input::Array { items } => Shape {
-                kind: ValueType::Array,
+                text: None, kind: ValueType::Array,
                 items: items
                     .iter()
                     .enumerate()
@@ -109,7 +112,7 @@ impl<'a, 'b> Values<'a, 'b> {
                 fields: BTreeMap::new(),
             },
             Input::Object { fields } => Shape {
-                kind: ValueType::Object,
+                text: None, kind: ValueType::Object,
                 items: vec![],
                 fields: fields
                     .iter()

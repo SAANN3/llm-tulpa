@@ -8,6 +8,7 @@ export type ValueKind = 'null' | 'boolean' | 'integer' | 'number' | 'string' | '
 /** Types a binding may have. An empty `types` list means the consumer accepts anything. */
 export interface Accepted {
     types: Array<Exclude<ValueKind, 'dynamic'>>
+    choice?: PropertySchema
     items?: Accepted
     fields?: PropertyInfo[]
 }
@@ -22,11 +23,14 @@ const schemaOf = (items: PropertyType | PropertySchema): PropertySchema =>
     typeof items === 'string' ? {property_type: items} : items
 
 /** An object schema with no fields is an open value: validation treats it as dynamic. */
+const scalarKind = (schema: PropertySchema) => schema.property_type === 'enum' ? 'string' : schema.property_type
+
 const declaredKind = (schema: PropertySchema): ValueKind =>
-    schema.property_type === 'object' && !(schema.properties ?? []).length ? 'dynamic' : schema.property_type
+    schema.property_type === 'object' && !(schema.properties ?? []).length ? 'dynamic' : scalarKind(schema)
 
 export const schemaAccepts = (schema: PropertySchema): Accepted => ({
-    types: [schema.property_type === 'object' && !(schema.properties ?? []).length ? 'object' : schema.property_type],
+    types: [scalarKind(schema)],
+    choice: schema.property_type === 'enum' ? schema : undefined,
     items: schema.property_type === 'array' && schema.items ? schemaAccepts(schemaOf(schema.items)) : undefined,
     fields: schema.property_type === 'object' && schema.properties?.length ? schema.properties : undefined,
 })
@@ -111,7 +115,7 @@ export const emptyBinding = (accepted?: Accepted): InputBinding => {
     const types = accepted?.types ?? []
     const type = types.length === 1 ? types[0] : undefined
     switch (type) {
-        case 'string': return literal('')
+        case 'string': return literal(accepted?.choice?.default ?? '')
         case 'number': case 'integer': return literal(0)
         case 'boolean': return literal(false)
         case 'null': return literal(null)

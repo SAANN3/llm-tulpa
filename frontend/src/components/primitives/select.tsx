@@ -25,6 +25,8 @@ export const Select = ({
     className,
     variant = 'secondary',
     values,
+    labelFor = value => value,
+    disabled,
     selected,
     onChosen
 }: ThemedProps<SelectProps>) => {
@@ -76,15 +78,16 @@ export const Select = ({
         <div ref={rootRef} style={style} className={className} data-variant={variant} data-select>
             <button
                 type="button"
+                disabled={disabled}
                 data-select-trigger
                 aria-haspopup="listbox"
                 aria-expanded={open}
                 onClick={toggleOpen}
             >
-                {selected ?? ''}
+                {selected == null ? '' : labelFor(selected)}
                 {/* Every option, stacked and hidden, so the trigger is as wide as the widest one: choosing a value never resizes it, and the list below never cuts an option off */}
                 <span data-select-sizer aria-hidden="true">
-                    {values.map((value) => <span key={value}>{value}</span>)}
+                    {values.map((value) => <span key={value}>{labelFor(value)}</span>)}
                 </span>
             </button>
             {open && (
@@ -104,7 +107,7 @@ export const Select = ({
                                 setOpen(false)
                             }}
                         >
-                            {value}
+                            {labelFor(value)}
                         </li>
                     ))}
                 </ul>

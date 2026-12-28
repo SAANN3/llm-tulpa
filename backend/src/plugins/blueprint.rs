@@ -83,6 +83,9 @@ pub fn check_definitions(nodes: &[NodeDefinition]) -> Result<(), String> {
         {
             return Err("invalid node title, description or timeout (1..3600 seconds)".into());
         }
+        for port in node.inputs.iter().chain(&node.outputs) {
+            port.property_type.check_options()?;
+        }
         for names in [
             node.inputs.iter().map(|p| &p.name).collect::<Vec<_>>(),
             node.outputs.iter().map(|p| &p.name).collect(),

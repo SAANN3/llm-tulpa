@@ -25,8 +25,29 @@ def access_path_arg(bucket: str, arg: str) -> dict[str, str]:
 
 
 @dataclass
+class EnumOption:
+    value: str
+    label: str
+
+    def to_json(self) -> dict[str, str]:
+        return {"value": self.value, "label": self.label}
+
+
+@dataclass
+class Enum:
+    options: list[EnumOption]
+    default: str | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"type": "enum", "options": [option.to_json() for option in self.options]}
+        if self.default is not None:
+            data["default"] = self.default
+        return data
+
+
+@dataclass
 class Array:
-    items: str | Array | Object
+    items: str | Array | Object | Enum
 
     def to_json(self) -> dict[str, Any]:
         return {"type": "array", "items": self.items if isinstance(self.items, str) else self.items.to_json()}
@@ -43,7 +64,7 @@ class Object:
 @dataclass
 class Param:
     name: str
-    type: str | Array | Object
+    type: str | Array | Object | Enum
     description: str
     required: bool = True
     items: InitVar[str | None] = None
@@ -85,7 +106,7 @@ class ToolSpec:
 _SCALARS = {str: "string", bool: "boolean", int: "integer", float: "number"}
 
 
-def _json_type(annotation: Any, where: str) -> tuple[str | Array | Object, bool]:
+def _json_type(annotation: Any, where: str) -> tuple[str | Array | Object | Enum, bool]:
     """Return the recursive type and whether the argument is optional."""
     optional = False
     origin = typing.get_origin(annotation)
@@ -102,6 +123,11 @@ def _json_type(annotation: Any, where: str) -> tuple[str | Array | Object, bool]
     if origin is not None and origin in (getattr(typing, "Required", None), getattr(typing, "NotRequired", None)):
         annotation = typing.get_args(annotation)[0]
         return _json_type(annotation, where)
+    if origin is typing.Literal:
+        values = typing.get_args(annotation)
+        if not values or not all(isinstance(value, str) for value in values):
+            raise TypeError(f"{where}: Literal choices must be strings")
+        return Enum([EnumOption(value, value) for value in values]), optional
     if annotation in _SCALARS:
         return _SCALARS[annotation], optional
     if typing.is_typeddict(annotation):
@@ -147,6 +173,8 @@ def params_of(function: Callable[..., Any], descriptions: dict[str, str], skip: 
         if name not in hints:
             raise TypeError(f"{where}: give it a type, so that the model is told what it takes")
         kind, optional = _json_type(hints[name], where)
+        if isinstance(kind, Enum) and isinstance(parameter.default, str):
+            kind.default = parameter.default
         description = descriptions.get(name)
         if description is None and typing.get_origin(hints[name]) is typing.Annotated:
             description = next((m for m in typing.get_args(hints[name])[1:] if isinstance(m, str)), None)
