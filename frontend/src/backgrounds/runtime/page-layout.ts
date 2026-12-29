@@ -16,13 +16,15 @@ const DEFAULT_CONTENT_PX = 880
  */
 export function measurePage(): PageLayout {
     const H = window.innerHeight
-    const sidebar = document.querySelector('.sidebar')
+    // While reconnecting the chat stays mounted, but only the centered retry panel is visible.
+    const cover = document.querySelector('.backend-unreachable')
+    const sidebar = cover ? null : document.querySelector('.sidebar')
     if (sidebar) {
         const composer = document.querySelector('.chat .composer')
         const covered = composer ? Math.ceil((H - composer.getBoundingClientRect().top) / ROW_PX) + ABOVE_COMPOSER_ROWS : BOTTOM_MARGIN_ROWS
         return {kind: 'chat', sidebarPx: sidebar.getBoundingClientRect().right, contentPx: DEFAULT_CONTENT_PX, coveredRows: Math.max(BOTTOM_MARGIN_ROWS, covered)}
     }
-    const panel = document.querySelector('.page > .frame')
+    const panel = cover?.querySelector('.frame') ?? document.querySelector('.page > .frame')
     return {kind: 'center', sidebarPx: 0, contentPx: panel ? panel.getBoundingClientRect().width : DEFAULT_CONTENT_PX, coveredRows: BOTTOM_MARGIN_ROWS}
 }
 

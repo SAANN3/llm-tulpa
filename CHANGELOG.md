@@ -17,10 +17,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - On touch-first devices, Enter starts a new line in the message box on the home page and in chats. Tap Send or press Ctrl+Enter to send.
 
 ### Fixed
+- The reconnect screen keeps your chosen animated background while the backend is offline.
 - If chat history fails to load, the chat retries even while the live reply keeps streaming. A Retry button lets you try again without refreshing the page. This also works when scrolling up to older messages.
 - Reading older messages during a run no longer jumps you to the bottom when the agent saves a reply or a tool result.
 - Pressing Enter to confirm a character while using an input method editor no longer sends the message.
-- Animated backgrounds retry after a failed download, including when you return to the tab or reconnect to the network.
+- Animated backgrounds retry after a failed download. If an open tab needs a file from an older frontend build, Tulpa offers to reload the page. You can dismiss the notice and finish editing first.
 
 ## [0.5.0] - 2026-11-24
 ### Added

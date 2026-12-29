@@ -1,5 +1,6 @@
 import {useEffect, useState, type ReactNode} from 'react'
 import {BrowserRouter, Navigate, Outlet, Route, Routes, useNavigate} from 'react-router-dom'
+import {FrontendUpdate} from './components/frontend-update.tsx'
 import {AsciiBackground} from './components/ascii-background.tsx'
 import {BackendUnreachable} from './components/backend-unreachable.tsx'
 import {SetupUpdatePopup} from './components/popups/setup-update-popup.tsx'
@@ -98,6 +99,7 @@ const RequireOwner = () => {
 
 const App = () => (
     <ThemeProvider>
+        <FrontendUpdate/>
         <AsciiBackground/>
         <SetupProvider>
             <BackendGate>

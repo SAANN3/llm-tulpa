@@ -1,0 +1,20 @@
+@use 'tokens' as *;
+
+.frontend-update {
+  position: fixed;
+  z-index: 900;
+  top: $space-2;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: $space-2;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100% - 2 * $space-2);
+  padding: $space-2;
+  color: var(--color-primary);
+  background: var(--color-surface);
+  border: $line-border solid var(--color-tertiary);
+  box-shadow: $shadow-offset $shadow-offset var(--color-shadow);
+}

@@ -19,6 +19,7 @@ FROM nginx:alpine
 RUN apk add --no-cache openssl
 COPY --from=builder /app/dist /usr/share/nginx/html
 # The nginx image turns this into conf.d/default.conf at start, filling in BACKEND_ADDR from the environment
+COPY site.inc /etc/nginx/conf.d/site.inc
 COPY nginx.conf.template /etc/nginx/templates/default.conf.template
 # Not `.conf`: it is a piece of a server, not a file of its own, so nginx does not read it by itself; both servers include it
 COPY api-proxy.inc.template /etc/nginx/templates/api-proxy.inc.template

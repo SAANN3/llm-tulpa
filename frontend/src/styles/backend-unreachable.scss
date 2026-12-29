@@ -9,7 +9,16 @@
   background: var(--color-secondary);
 }
 
-// Its own background hides the body's, so it carries the dots itself
+// Keep the mounted page hidden behind the same canvas, without restarting its animation.
+.ascii-background:has(~ .backend-unreachable) {
+  z-index: 1999;
+  background: var(--color-secondary);
+}
+
+.ascii-background ~ .backend-unreachable {
+  background: transparent;
+}
+
 :root[data-dots='on'] .backend-unreachable {
   @include dot-grid;
 }

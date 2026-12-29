@@ -13,12 +13,7 @@ server {
 
     include /etc/nginx/conf.d/api-proxy.inc;
 
-    # react-router uses client-side routes (/chat, /settings, /setup, ...) — without
-    # this, refreshing or deep-linking to any of them 404s, since nginx would
-    # otherwise look for a matching file/directory on disk instead of index.html.
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
+    include /etc/nginx/conf.d/site.inc;
 }
 
 # https, for the things a browser only allows on a secure page (the microphone). A page served over https may not call
@@ -36,7 +31,5 @@ server {
 
     include /etc/nginx/conf.d/api-proxy.inc;
 
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
+    include /etc/nginx/conf.d/site.inc;
 }
