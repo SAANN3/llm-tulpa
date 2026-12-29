@@ -42,12 +42,13 @@ import {describeRunEnd} from '../utils/run-end.ts'
 import type {Decision, QueuedMessage, RunEnded, StopTarget} from '../api/agent/types'
 
 const waitingText = (index: number, item: QueuedMessage): string => {
+    const source = item.plugin_source ? `${item.append_role === 'assistant' ? 'Assistant' : 'You'} · ${item.plugin_source} — ` : ''
     const text = item.prompt.trim() || 'Attachment'
     const extras = [
         item.images > 0 ? `${item.images} ${item.images === 1 ? 'image' : 'images'}` : '',
         item.file_ids.length > 0 ? `${item.file_ids.length} ${item.file_ids.length === 1 ? 'file' : 'files'}` : '',
     ].filter(Boolean)
-    return `${index + 1}. Waiting — ${text}${extras.length > 0 ? ` · ${extras.join(' · ')}` : ''}`
+    return `${index + 1}. Waiting — ${source}${text}${extras.length > 0 ? ` · ${extras.join(' · ')}` : ''}`
 }
 
 const LOAD_MORE_THRESHOLD = 80
@@ -415,7 +416,7 @@ const ChatView = ({chatId}: { chatId: number }) => {
                         // conversation (the backend checks the rest: the compaction boundary, plugin chats)
                         const plainFromHere = messages.slice(i).every((x) => x.id != null && (x.role === 'user' || x.role === 'assistant'))
                         const canCut = plainFromHere && !busy && parentChatId === null
-                        const canRegenerate = i === messages.length - 1 && m.role === 'assistant' && m.id != null
+                        const canRegenerate = i === messages.length - 1 && m.role === 'assistant' && !m.plugin_source && m.id != null
                             && messages[i - 1]?.role === 'user' && !busy && parentChatId === null
                         const prev = messages[i - 1]
                         const showDate = !prev || !isSameDay(new Date(m.created_at), new Date(prev.created_at))
@@ -443,6 +444,7 @@ const ChatView = ({chatId}: { chatId: number }) => {
                                     ) : (
                                         <ChatMessage
                                             role={m.role}
+                                            pluginSource={m.plugin_source}
                                             content={m.content}
                                             created_at={m.created_at}
                                             thinking={m.thinking}

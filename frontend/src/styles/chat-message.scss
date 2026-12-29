@@ -59,6 +59,13 @@
   border-left: $line-border dashed var(--color-border);
 }
 
+.chat-message__source {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  margin-bottom: $space-1;
+}
+
 .chat-message__time {
   font-size: 11px;
   opacity: 0.6;

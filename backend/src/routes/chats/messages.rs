@@ -31,6 +31,7 @@ pub(crate) struct MessageOut {
     id: i64,
     chat_id: i64,
     role: String,
+    plugin_source: Option<String>,
     content: String,
     tool_name: Option<String>,
     #[schema(value_type = String, format = "date-time")]
@@ -104,6 +105,7 @@ pub async fn get_messages(
             id: message.id,
             chat_id: message.chat_id,
             role: message.role,
+            plugin_source: message.plugin_source,
             content: message.content,
             tool_name: message.tool_name,
             created_at: message.created_at,

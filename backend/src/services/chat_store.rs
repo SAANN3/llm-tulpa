@@ -1,6 +1,6 @@
 mod entities;
 mod queue;
-pub use queue::QueuedPrompt;
+pub use queue::{QueuedMessage, QueuedPrompt};
 mod export;
 mod find;
 mod rewind;
@@ -136,11 +136,14 @@ impl ChatStore {
         &self,
         user_id: i64,
         folder_id: Option<Option<i64>>,
+        name: Option<&str>,
         limit: u64,
         skip: u64,
     ) -> Result<(Vec<Chat>, u64), ChatStoreErrors> {
         let mut query = Self::listed_chats(user_id);
-
+        if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
+            query = query.filter(ilike(chats::Column::Name.into_expr(), &like_pattern(name)));
+        }
         if let Some(folder_id) = folder_id {
             query = match folder_id {
                 Some(id) => query.filter(chats::Column::FolderId.eq(id)),
@@ -185,6 +188,7 @@ impl ChatStore {
 
         let rows = query
             .order_by_desc(chats::Column::UpdatedAt)
+            .order_by_desc(chats::Column::Id)
             .limit(limit)
             .offset(skip)
             .all(&self.db)
@@ -582,6 +586,7 @@ impl ChatStore {
                 id: message.id,
                 chat_id: message.chat_id,
                 role: message.role,
+                plugin_source: message.plugin_source,
                 content: message.content,
                 tool_name: message.tool_name,
                 created_at: message.created_at,
@@ -939,7 +944,7 @@ impl ChatStore {
 
     /// The owner user's id — plugin chats belong to the owner. Errs `NotFound` if no owner
     /// exists yet (setup hasn't run).
-    async fn owner_id(&self) -> Result<i64, ChatStoreErrors> {
+    pub(crate) async fn owner_id(&self) -> Result<i64, ChatStoreErrors> {
         self.users.owner_id().await?.ok_or(ChatStoreErrors::NotFound)
     }
 
@@ -1307,6 +1312,10 @@ impl ChatStore {
     /// Inserts a message plus its tool calls, images and files, and bumps the parent
     /// chat's `updated_at` — all in one transaction.
     pub async fn new_message(&self, new_message: NewMessage) -> Result<Message, ChatStoreErrors> {
+        self.store_message(new_message, None).await
+    }
+
+    pub(crate) async fn store_message(&self, new_message: NewMessage, queue_id: Option<i64>) -> Result<Message, ChatStoreErrors> {
         let NewMessage {
             chat_id,
             role,
@@ -1337,7 +1346,18 @@ impl ChatStore {
             .db
             .transaction::<_, (messages::Model, Option<i64>), DbErr>(|txn| {
                 Box::pin(async move {
+                    let plugin_source = if let Some(id) = queue_id {
+                        use entities::queued_prompts;
+                        // A cancelled or already delivered item must never enter history.
+                        queued_prompts::Entity::delete_many()
+                            .filter(queued_prompts::Column::ChatId.eq(chat_id))
+                            .filter(queued_prompts::Column::Id.eq(id))
+                            .exec_with_returning(txn).await?.pop()
+                            .ok_or_else(|| DbErr::RecordNotFound("queued message was removed".into()))?
+                            .plugin_source
+                    } else { None };
                     let message = messages::ActiveModel {
+                        plugin_source: Set(plugin_source),
                         chat_id: Set(chat_id),
                         role: Set(role),
                         content: Set(content),
@@ -1413,6 +1433,7 @@ impl ChatStore {
             id: message.id,
             chat_id: message.chat_id,
             role: message.role,
+            plugin_source: message.plugin_source,
             content: message.content,
             tool_name: message.tool_name,
             created_at: message.created_at,
@@ -1428,7 +1449,7 @@ impl ChatStore {
         };
         if let Some(user_id) = user_id {
             self.plugin_events.fire(PluginEvent::MessageStored {
-                user_id, message: &message,
+                user_id, queue_id, message: &message,
             }).await;
         }
         Ok(message)
@@ -1542,6 +1563,7 @@ pub struct HistoryDetail {
 
 #[derive(Debug, Serialize)]
 pub struct Message {
+    pub plugin_source: Option<String>,
     pub id: i64,
     pub chat_id: i64,
     pub role: String,

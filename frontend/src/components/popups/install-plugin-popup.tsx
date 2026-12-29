@@ -35,7 +35,7 @@ const asksFor = (staged: StagedPlugin): string => {
     if (staged.settings.length > 0) parts.push(`settings (${staged.settings.join(', ')})`)
     if (staged.has_tab) parts.push('a tab in Settings')
     if (staged.has_database) parts.push('a database of its own')
-    return parts.length > 0 ? parts.join(', ') : 'nothing special'
+    return parts.length > 0 ? parts.join(', ') : 'none'
 }
 
 const Fact = ({name, value, code}: { name: string; value: string; code?: boolean }) => (
@@ -108,7 +108,7 @@ const Review = ({staged, error, onInstall, onDismiss}: Pick<InstallPluginPopupPr
                         <Div className="install-plugin__facts">
                             <Fact name="From" value={sourceText(staged)}/>
                             <Fact name="Kind" value={staged.kind === 'prebuilt' ? 'a program that comes built' : 'built here from its sources'}/>
-                            <Fact name="Asks for" value={asksFor(staged)}/>
+                            <Fact name="Extras" value={asksFor(staged)}/>
                             {staged.check ? <Fact name="Checks with" value={staged.check} code/> : null}
                             {staged.build ? <Fact name="Builds with" value={staged.build} code/> : null}
                             <Fact name="Runs" value={staged.run} code/>
@@ -119,7 +119,7 @@ const Review = ({staged, error, onInstall, onDismiss}: Pick<InstallPluginPopupPr
                             </Div>
                         ) : null}
                         <Label variant="secondary" className="install-plugin__trust"
-                               text="Once installed it runs as a program on this machine with your account's rights. Read its files first if you are not sure of it."/>
+                               text="This program runs with your system permissions. It can access your chats, post messages and start agent turns. Install only plugins you trust."/>
                     </Div>
                 ) : null}
                 {tab === 'files' ? <Files staged={staged}/> : null}

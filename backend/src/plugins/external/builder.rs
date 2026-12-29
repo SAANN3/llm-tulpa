@@ -138,6 +138,7 @@ impl PluginBuilder for ExternalPluginBuilder {
         check_settings(&self.manifest.settings, &settings).map_err(PluginError::InvalidState)?;
         self.supervisor.bind_tools(env.tools.clone());
         self.supervisor.bind_events(env.events.clone());
+        self.supervisor.bind_chats(env.chats.clone());
         let link = Link { label: format!("{}/{}", self.manifest.name, self.manifest.subname), supervisor: self.supervisor.clone() };
         Ok(Arc::new(ExternalPlugin { manifest: self.manifest.clone(), link, settings, tools: RwLock::new(Arc::new(vec![])), nodes: RwLock::new(vec![]), data_dir: env.data_dir.clone() }))
     }

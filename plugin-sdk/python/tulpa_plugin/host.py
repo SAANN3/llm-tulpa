@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Literal, Sequence
 
 from .connection import Connection, ProtocolError
 
@@ -54,6 +54,35 @@ class Host:
         except ProtocolError:
             # A log line that cannot be delivered is not worth failing the call for
             pass
+
+    async def agent_create_chat(self, name: str) -> int:
+        """Create an ordinary owner chat with the owner's current defaults."""
+        answer = await self._connection.call("agent.create_chat", {"name": name})
+        if not isinstance(answer, dict) or type(answer.get("chat_id")) is not int:
+            raise ProtocolError("agent.create_chat did not return a chat id")
+        return answer["chat_id"]
+
+    async def agent_list_chats(self, query: str | None = None, *, limit: int = 50, skip: int = 0) -> dict[str, Any]:
+        """Get chats (id and name) and total for an optional name search, newest activity first."""
+        page = await self._connection.call("agent.list_chats", {"query": query, "limit": limit, "skip": skip})
+        if not isinstance(page, dict) or not isinstance(page.get("chats"), list) or type(page.get("total")) is not int:
+            raise ProtocolError("agent.list_chats did not return a chat page")
+        return page
+
+    async def agent_post(
+        self, chat_id: int, text: str, *, mode: Literal["send", "append"],
+        role: Literal["user", "assistant"] = "user", images: Sequence[str] = (),
+        file_ids: Sequence[int] = (), think: bool | str | None = None,
+    ) -> int:
+        """Queue a message in an existing owner chat. Match the returned id to queue_id in
+        message_stored and, for send, run_finished. Only append accepts assistant messages."""
+        answer = await self._connection.call("agent.post", {
+            "chat_id": chat_id, "text": text, "mode": mode, "role": role,
+            "images": list(images), "file_ids": list(file_ids), "think": think,
+        })
+        if not isinstance(answer, dict) or type(answer.get("queue_id")) is not int:
+            raise ProtocolError(f"agent.post answered {answer!r}, not a queue receipt")
+        return answer["queue_id"]
 
     async def agent_reply(self, conversation: str, text: str, *, title: str | None = None, images: Sequence[str] = (), think: bool = False) -> str:
         """Has the plugin's own agent answer a message: a model with no tools and a chat of its own for each `conversation`, where

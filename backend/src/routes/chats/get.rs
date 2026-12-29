@@ -124,7 +124,7 @@ pub async fn get_chats(
     let skip = query.skip.unwrap_or(0);
     let folder_id = query.folder_id.map(Some);
 
-    let (chats, total) = services.chat_store.chats(auth.id, folder_id, limit, skip).await?;
+    let (chats, total) = services.chat_store.chats(auth.id, folder_id, None, limit, skip).await?;
 
     let contexts = services.launches.contexts(services.context_length).await?;
     let chats = chats

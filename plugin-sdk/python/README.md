@@ -43,6 +43,11 @@ calls `await host.db_query(sql, params)`, `db_execute` and `db_batch` (see "Data
 **Printing:** `run` keeps the real standard output for the protocol and points the program's standard output at its standard error, so a `print` lands in the
 log the backend shows instead of corrupting the conversation.
 
+`await host.agent_create_chat(name)` returns a new ordinary owner chat id.
+`await host.agent_list_chats(query, limit=50, skip=0)` returns matching chat names, ids and a total.
+`await host.agent_post(chat_id, text, mode="send")` queues a normal turn in an existing owner chat.
+Use `mode="append"` for history only. See [existing chats](../PROTOCOL.md#existing-chats) for the returned id and events.
+
 ## Nested tool parameters
 
 `list[T]` supports nested lists and `TypedDict` objects. Describe each object field with `Annotated`; `TypedDict` required keys determine which fields are required (including `total=False` and, on Python versions providing them, `Required`/`NotRequired`). For example:

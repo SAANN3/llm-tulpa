@@ -7,8 +7,8 @@ use utoipa::ToSchema;
 use crate::{
     routes::auth::AuthUser,
     services::error::ErrorService,
-    services::event_bus::ServerEvent,
-    services::tool_selection_store::{ToolMode, ToolSelectionStore},
+    facade::agent::ChatStart,
+    services::tool_selection_store::ToolMode,
     state::AppState,
 };
 
@@ -59,60 +59,21 @@ pub async fn create_chat(
     let services = state.services().await?;
 
     // What the chat is to start on instead of the default, checked before the chat exists
-    enum Start {
-        Default,
-        Profile(i64),
-        Model(i64),
-    }
     let start = match (body.launch_profile_id, &body.model) {
         (Some(profile_id), _) => {
             services.launch_store.get(profile_id).await?;
-            Start::Profile(profile_id)
+            ChatStart::Profile(profile_id)
         }
         (None, Some(model)) => {
             let provider = body.provider.as_deref().unwrap_or(crate::facade::launch::MANAGED_PROVIDER);
             state.require_installed_model(&services, provider, model).await?;
-            Start::Model(services.model_store.ensure(provider, model).await?.id)
+            ChatStart::Model(services.model_store.ensure(provider, model).await?.id)
         }
-        (None, None) => Start::Default,
+        (None, None) => ChatStart::Default,
     };
 
-    let (tool_mode, tool_names) = match (body.tool_mode, body.tools) {
-        (None, None) => {
-            let mode = services.settings_store.tool_mode(auth.id).await?;
-            let names = services.tool_selection.names_for_user(auth.id).await?;
-            (mode, names)
-        }
-        (mode, names) => {
-            let mode = match mode {
-                Some(mode) => mode,
-                None => services.settings_store.tool_mode(auth.id).await?,
-            };
-            let names = names.unwrap_or_default();
-            ToolSelectionStore::check_names(&names)?;
-            (mode, names)
-        }
-    };
-    let mut chat = services.chat_store.create_chat(auth.id, body.name, tool_mode).await?;
-    if let Err(e) = services.tool_selection.replace_chat(chat.id, &tool_names).await {
-        let _ = services.chat_store.delete_chat(chat.id).await;
-        return Err(e.into());
-    }
-    let applied = match start {
-        Start::Default => Ok(()),
-        Start::Profile(profile_id) => services.chat_store.set_launch_profile(chat.id, profile_id).await,
-        Start::Model(model_id) => services.chat_store.set_model(chat.id, model_id).await,
-    };
-    match applied {
-        Ok(()) => chat = services.chat_store.chat(chat.id).await?,
-        Err(e) => {
-            // A chat that didn't get the model asked for would silently run on another one
-            let _ = services.chat_store.delete_chat(chat.id).await;
-            return Err(e.into());
-        }
-    }
+    let chat = services.agent.create_chat(auth.id, body.name, start, body.tool_mode, body.tools).await?;
     let contexts = services.launches.contexts(services.context_length).await?;
-    state.events.publish(ServerEvent::ChatCreated { chat_id: chat.id });
 
     Ok(Json(ChatOut {
         id: chat.id,

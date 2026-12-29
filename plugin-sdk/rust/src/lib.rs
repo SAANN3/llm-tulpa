@@ -264,6 +264,34 @@ impl EventKind {
     }
 }
 
+#[derive(serde::Deserialize)]
+pub struct ChatEntry {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(serde::Deserialize)]
+pub struct ChatPage {
+    pub chats: Vec<ChatEntry>,
+    pub total: u64,
+}
+
+/// Only a user message can start an attended turn.
+#[derive(serde::Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ChatPost {
+    Send { think: Option<ThinkChoice> },
+    Append { role: PostRole },
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostRole { User, Assistant }
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub enum ThinkChoice { Enabled(bool), Level(String) }
+
 /// A handle for what the plugin asks of the backend
 #[derive(Clone)]
 pub struct Host {
@@ -317,6 +345,31 @@ impl Host {
         let statements: Vec<Value> = statements.iter().map(|(sql, params)| json!({"sql": sql, "params": params})).collect();
         let done = self.conn.call("db.batch", json!({"statements": statements})).await?;
         serde_json::from_value(done).map_err(|e| Error(format!("db.batch answered something unusable: {e}")))
+    }
+
+    /// Create an ordinary owner chat with the owner's current defaults.
+    pub async fn agent_create_chat(&self, name: &str) -> Result<i64, Error> {
+        let reply = self.conn.call("agent.create_chat", json!({"name": name})).await?;
+        reply["chat_id"].as_i64().ok_or_else(|| Error("agent.create_chat did not return a chat id".into()))
+    }
+
+    /// Search ordinary owner chats by name, newest activity first.
+    pub async fn agent_list_chats(&self, query: Option<&str>, limit: u64, skip: u64) -> Result<ChatPage, Error> {
+        let params = json!({"query": query, "limit": limit, "skip": skip});
+        let page = self.conn.call("agent.list_chats", params).await?;
+        serde_json::from_value(page).map_err(|e| Error(format!("invalid agent.list_chats page: {e}")))
+    }
+
+    /// Queue a message in an existing owner chat. Match the returned id to queue_id
+    /// on message_stored and, for Send, run_finished.
+    pub async fn agent_post(&self, chat_id: i64, text: &str, post: ChatPost, images: &[String], file_ids: &[i64]) -> Result<i64, Error> {
+        let mut params = json!(post);
+        params["chat_id"] = json!(chat_id);
+        params["text"] = json!(text);
+        params["images"] = json!(images);
+        params["file_ids"] = json!(file_ids);
+        let receipt = self.conn.call("agent.post", params).await?;
+        receipt["queue_id"].as_i64().ok_or_else(|| Error(format!("agent.post answered {receipt}, not a queue receipt")))
     }
 
     /// Has the plugin's own agent answer a message: a model with no tools and a chat of its own for each `conversation`, where

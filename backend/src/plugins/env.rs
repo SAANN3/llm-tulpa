@@ -4,7 +4,9 @@
 //! offer is a new field here, and no plugin changes for it.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+
+use super::chat::PluginChats;
 
 use sea_orm::DatabaseConnection;
 
@@ -18,6 +20,7 @@ use crate::services::tools::{ToolControl, ToolService};
 /// Everything the host can give a plugin, before it is narrowed to one plugin.
 #[derive(Clone)]
 pub struct PluginHost {
+    pub attended: Weak<Agent>,
     pub db: DatabaseConnection,
     /// The agent the plugins run their own turns with (it takes no plugin prompt sections)
     pub agent: Arc<Agent>,
@@ -33,13 +36,15 @@ impl PluginHost {
     /// follow (lowercase letters, digits, underscores), so neither can make the folder leave `plugins_dir`.
     pub fn env_for(&self, plugin_name: &str, plugin_subname: &str) -> Result<PluginEnv, PluginError> {
         schema::prefix(plugin_name, plugin_subname).map_err(|e| PluginError::Schema(e.to_string()))?;
+        let events = self.events.control();
         Ok(PluginEnv {
+            chats: PluginChats::new(self.attended.clone(), self.chat_store.clone(), format!("{plugin_name}/{plugin_subname}"), events.clone()),
             db: self.db.clone(),
             agent: self.agent.clone(),
             chat_store: self.chat_store.clone(),
             data_dir: self.plugins_dir.join(plugin_name).join(plugin_subname),
             tools: self.tools.control(),
-            events: self.events.control(),
+            events,
         })
     }
 }
@@ -47,6 +52,7 @@ impl PluginHost {
 /// What one plugin is given.
 #[derive(Clone)]
 pub struct PluginEnv {
+    pub chats: PluginChats,
     pub db: DatabaseConnection,
     pub agent: Arc<Agent>,
     pub chat_store: Arc<ChatStore>,

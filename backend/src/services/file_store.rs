@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use axum::http::StatusCode;
 use chrono::Utc;
 use entities::files;
-use sea_orm::{prelude::*, ActiveValue::Set, DatabaseConnection};
+use sea_orm::{prelude::*, sea_query::Expr, ActiveValue::Set, Condition, DatabaseConnection};
 
 use crate::services::error::ErrorService;
 
@@ -210,24 +210,19 @@ impl FileStore {
         Ok(updated.into())
     }
 
-    /// Sets a file's `chat_id` — for claiming one uploaded before a chat existed yet
-    /// (`chat_id: None`, the home page's case) the moment it's actually attached to a
-    /// message in a real chat. Unconditional (doesn't check the file's current
-    /// `chat_id` first): the one caller today (`Agent::chat`) only ever calls this for
-    /// a `file_id` the message itself just referenced, so there's no meaningful
-    /// "already claimed by someone else" case to guard against yet. Errs with
-    /// `NotFound` if no row has this id.
-    pub async fn attach_to_chat(&self, id: i64, chat_id: i64) -> Result<FileRecord, FileStoreErrors> {
-        let existing = files::Entity::find_by_id(id)
-            .one(&self.db)
-            .await?
-            .ok_or(FileStoreErrors::NotFound)?;
-
-        let mut model: files::ActiveModel = existing.into();
-        model.chat_id = Set(Some(chat_id));
-
-        let updated = model.update(&self.db).await?;
-        Ok(updated.into())
+    /// Recheck ownership at delivery. An upload can be claimed by another chat while queued.
+    pub async fn attach_to_chat(&self, id: i64, chat_id: i64, user_id: i64) -> Result<(), FileStoreErrors> {
+        let changed = files::Entity::update_many()
+            .col_expr(files::Column::ChatId, Expr::value(chat_id))
+            .filter(files::Column::Id.eq(id))
+            .filter(files::Column::UserId.eq(user_id))
+            .filter(Condition::any().add(files::Column::ChatId.is_null()).add(files::Column::ChatId.eq(chat_id)))
+            .exec(&self.db)
+            .await?;
+        if changed.rows_affected == 0 {
+            return Err(FileStoreErrors::NotFound);
+        }
+        Ok(())
     }
 
     /// Deletes a file's row and best-effort removes the underlying file from disk.

@@ -17,6 +17,8 @@ plugin-sdk/
 
 See [settings and tabs](GUIDE.md#5-settings-a-tab-a-prompt-section) for string enums, labelled options and per-user selects. The same choices work in tool and blueprint parameters via Rust `ParamType::Enum` or Python `Enum`.
 
+Both SDKs expose `agent_create_chat`, `agent_list_chats` and [agent_post](GUIDE.md#posting-into-an-existing-chat) for queuing messages in an existing owner chat.
+
 ## Try the example
 
 ```bash

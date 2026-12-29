@@ -16,6 +16,7 @@ import {useFormatTime} from '../hooks/use-format-time.ts'
 
 export interface ChatMessageProps {
     role: 'user' | 'assistant'
+    pluginSource?: string | null
     content: string
     created_at: string
     thinking?: string | null
@@ -61,6 +62,7 @@ const PlainCodeBlock = ({children}: { children?: ReactNode }) => <CodeBlock plai
 /** One chat message bubble, aligned by role */
 export const ChatMessage = ({
     role,
+    pluginSource,
     content,
     created_at,
     thinking,
@@ -146,6 +148,8 @@ export const ChatMessage = ({
     return (
         <Div className={`chat-message ${isUser ? 'chat-message--user' : 'chat-message--assistant'}${isLast ? ' chat-message--last' : ''}`}>
             <Div className={isUser ? 'chat-message__bubble' : 'vbox chat-message__body'}>
+                {pluginSource && <Label variant="secondary" className="chat-message__source"
+                                       text={`${isUser ? 'You' : 'Assistant'} · ${pluginSource}`}/>}
                 {(images && images.length > 0) || (file_ids && file_ids.length > 0) ? (
                     <Div className={`chat-message__attachments${content ? ' chat-message__attachments--spaced' : ''}`}>
                         {images?.map((image, index) => <Attachment key={`image-${index}`} kind="image" image={image}

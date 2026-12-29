@@ -147,6 +147,19 @@ Registry-level management routes, under `/api/plugins`:
 
 A plugin's own instance-level routes (`Plugin::api_router()`) mount under `/api/plugins/{plugin_name}/{plugin_subname}/...` — none of the built-in providers expose any; an external plugin's are answered by its program (`http_request`).
 
+An enabled plugin can create and search ordinary owner chats. The built-in methods
+`env.chats.create(name)` and `env.chats.list(query, limit, skip)` correspond to
+`agent.create_chat` and `agent.list_chats`. These chats appear in the sidebar and use the owner's
+defaults. Keep these operations behind trusted owner actions.
+
+For an existing ordinary owner chat, a built-in calls `env.chats.post(ChatPost { ... })`
+with `PostMode::Send` or `PostMode::Append` and `PostRole::User` or `PostRole::Assistant`
+(assistant is append-only). External plugins use [agent.post](../plugin-sdk/PROTOCOL.md#existing-chats).
+Both paths use the attended agent and the chat's FIFO. The host binds the source and owner.
+Match `MessageStored` and `RunFinished` by `queue_id` and read `reply` on an answered send.
+Posts are rejected during this plugin's event callbacks. A plugin's own messaging conversations
+continue to use the tool-free agent.
+
 An external plugin subscribes to chat and run events the same way a built-in does: `events.subscribe` from `enable`, then `on_event` for each one. The subscription ends with the process. The kinds and the payload are in [`plugin-sdk/PROTOCOL.md`](../plugin-sdk/PROTOCOL.md).
 
 Tool parameter types support nested objects and arrays through the existing parameter list. Object children carry their own names, descriptions and required flags; arrays carry one element type. See [`plugin-sdk/PROTOCOL.md`](../plugin-sdk/PROTOCOL.md) for the wire format and SDK examples.

@@ -28,6 +28,8 @@ use crate::facade::one_shot::OneShot;
 use crate::tools::base::ToolContext;
 use crate::tools::subagent::SubagentHandle;
 
+mod chats;
+pub(crate) use chats::ChatStart;
 pub(crate) mod compaction;
 mod context;
 mod history;

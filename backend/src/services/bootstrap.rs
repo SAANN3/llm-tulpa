@@ -332,7 +332,7 @@ pub async fn bootstrap(
         Arc::new(McpBuilder::new()),
     ];
     let agent_access = Arc::new(AgentAccess { agent: plugin_agent.clone(), chat_store: chat_store.clone() });
-    let plugin_host = PluginHost { db: db.clone(), agent: plugin_agent, chat_store: chat_store.clone(), plugins_dir: plugins_dir.clone(), tools: tools.clone(), events: plugin_events.clone() };
+    let plugin_host = PluginHost { attended: Arc::downgrade(&agent), db: db.clone(), agent: plugin_agent, chat_store: chat_store.clone(), plugins_dir: plugins_dir.clone(), tools: tools.clone(), events: plugin_events.clone() };
     plugin_registry
         .register_many(plugin_builders, &plugin_host)
         .await

@@ -234,11 +234,50 @@ Python: `Block.input("save_url", "Server URL", value, placeholder="https://serve
 | `db.query` | `{sql, params?}` | a list of rows, each an object keyed by column name |
 | `db.execute` | `{sql, params?}` | the number of rows changed |
 | `db.batch` | `{statements: [{sql, params?}, ...]}` | a list with the number of rows each statement changed |
+| `agent.create_chat` | `{name}` | `{chat_id}` |
+| `agent.list_chats` | `{query?, limit?, skip?}` | `{chats: [{id, name}], total}` |
+| `agent.post` | `{chat_id, mode, text, role?, images?, file_ids?, think?}` | `{queue_id}` on acceptance |
 | `agent.reply` | `{conversation, text, title?, images?, think?}` | `{content}`: the model's answer |
 | `events.subscribe` | `{kind}` | `null` |
 | `events.unsubscribe` | `{kind}` | `null` |
 
 `kind` is `message_stored`, `run_started`, `run_finished`, `tool_started`, `tool_finished`, `chat_created`, `chat_deleted`, `messages_removed`, `model_changed`, `job_started`, `job_finished`, `compaction_started` or `compaction_finished`. Subscribe from `enable`. The subscription ends when the plugin is switched off or its process exits, so the next `enable` subscribes again. Each matching event is then `on_event`. A plugin that is not on, or whose process has exited, is told that the subscription is no longer active.
+
+## Existing chats
+
+Enabled plugins have access to ordinary owner chats, including chats opened in the UI.
+No user list or user selector is involved. Keep these operations behind trusted owner actions.
+`agent.create_chat` takes a nonblank name of up to 200 characters. It creates a visible chat with
+the owner's default model, launch profile and tool selection. Store the returned id for future posts.
+Creating a chat does not start generation. Creation and posting are unavailable during event callbacks.
+
+`agent.list_chats` returns the same ordinary chats as the sidebar, newest activity first.
+The optional case-insensitive substring `query` searches names only. `limit` defaults to 50 (1–100)
+and `skip` defaults to zero. `total` counts all matches before pagination.
+
+`agent.post` writes into an existing ordinary chat belonging to the owner. The host resolves the
+owner and the plugin's `name/subname`. It rejects foreign, service, sub-agent and messaging
+plugin chats. No user id or source label is accepted from the caller. Only use this capability
+for an authorized owner action. Never forward another user's arbitrary chat id or text to it.
+
+- `mode: "send"` takes a user message and starts a normal turn, including that chat's model,
+  tools and permission checks. Optional `think` is a boolean or a reasoning level.
+- `mode: "append"` records history without starting a turn. `role` defaults to `"user"` and
+  may be `"assistant"` for append only. Omit `think` on append.
+- Supply `text` (up to 200,000 characters), up to ten base64 `images` without data URL prefixes,
+  and/or existing `file_ids` owned by the owner and unattached or already in this chat.
+  Use an empty string for an attachment-only message.
+- The returned `queue_id` identifies an accepted item. Browser and plugin messages share FIFO
+  order, including across permission waits. The user can remove a waiting item before delivery.
+  The queued item and the stored message carry `plugin_source`. The queue also exposes
+  `append_role` for history-only entries.
+- Subscribe to `message_stored` and `run_finished` before posting. The former carries
+  `queue_id` when a queued message enters history. For a plugin send, `run_finished` includes
+  the same `queue_id` and, on an answered run, the final `reply` string. Check `state.reason`:
+  a permission wait can be followed by another run for the same item. Events are live and
+  can precede the RPC response. Don't assume every accepted item will produce a reply.
+- The host awaits observers. It rejects posts while the same plugin is handling an event to
+  prevent recursive delivery and lock waits. Collect results in the observer and return promptly.
 
 ## The agent
 

@@ -1811,6 +1811,141 @@ def install_staged(staged):
     return ok("/api/plugins/external/tasks?id=" + staged["id"])
 
 
+def posting_plugin():
+    """A plugin using the Python SDK bundled by the backend, driven through its owner-only routes."""
+    import io, zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("plugin.toml", '''name = "scenario"
+subname = "post"
+version = "0.1.0"
+protocol = 1
+summary = "Test chat delivery"
+kind = "source"
+sdk = "python"
+run = "python3 {plugin_dir}/main.py"
+''')
+        archive.writestr("main.py", '''from tulpa_plugin import Plugin, HttpResponse, run
+from tulpa_plugin.connection import ProtocolError
+
+class Posting(Plugin):
+    async def configure(self, settings, host):
+        self.host = host
+        self.events = []
+
+    async def enable(self):
+        for kind in ("message_stored", "run_finished"):
+            await self.host.subscribe(kind)
+
+    async def on_event(self, event):
+        if event.get("queue_id") is None:
+            return
+        if event["type"] == "message_stored" and event["message"]["content"] == "note":
+            try:
+                await self.host.agent_post(event["message"]["chat_id"], "echo", mode="append")
+            except ProtocolError as e:
+                event["blocked"] = str(e)
+        self.events.append(event)
+
+    async def http_request(self, request):
+        if request.method == "GET":
+            return HttpResponse.json_body(200, self.events)
+        try:
+            body = request.json()
+            action = body.pop("action", "post")
+            if action == "create":
+                return HttpResponse.json_body(200, await self.host.agent_create_chat(**body))
+            if action == "list":
+                return HttpResponse.json_body(200, await self.host.agent_list_chats(**body))
+            return HttpResponse.json_body(200, await self.host.agent_post(**body))
+        except ProtocolError as e:
+            return HttpResponse.json_body(400, str(e))
+
+run(Posting())
+''')
+    return buf.getvalue()
+
+
+@scenario
+def plugin_posts_share_the_chat_queue():
+    settings()
+    key = {"plugin_name": "scenario", "plugin_subname": "post"}
+    path = "/api/plugins/scenario/post/messages"
+    task = install_staged(stage_plugin_file(posting_plugin()))
+    eq(task["state"], "done", str(task.get("error")))
+    try:
+        ok("/api/plugins/enable", {**key, "enabled": True})
+        title = "Plugin-post-%d" % time.time_ns()
+        create = {"action": "create", "name": title}
+        search = {"action": "list", "query": title.lower(), "limit": 1}
+        eq(api(path, {**create, "name": "  "})[0], 400, "blank name")
+        eq(api(path, {**search, "limit": 101})[0], 400, "page limit")
+        browser = new_chat(title + "-browser")
+        chat = ok(path, create)
+        eq(ok(path, search), {"chats": [{"id": chat, "name": title}], "total": 2}, "latest ordinary owner chat")
+        eq(ok(path, {**search, "skip": 1})["chats"][0]["id"], browser, "next page")
+        eq(ok(f"/api/chats?id={chat}")["name"], title, "visible to owner")
+        ok(path, {"chat_id": browser, "text": "from plugin", "mode": "append"})
+        wait_for(lambda: len(messages(browser)) == 1)
+        eq(messages(browser)[0]["plugin_source"], "scenario/post", "browser chat accepts plugin posts")
+        send = {"chat_id": chat, "text": "ask", "mode": "send"}
+        note = {"chat_id": chat, "text": "note", "mode": "append", "role": "assistant"}
+        eq(api(path, {**send, "role": "assistant"})[0], 400, "assistant cannot start a turn")
+        eq(api(path, {**send, "images": ["invalid"]})[0], 400, "invalid image")
+        other = ok("/api/users", {"username": "post-bob-%d" % os.getpid(), "password": "bob-pass-123"})
+        try:
+            bob = token_for(other["id"], other["username"], "user")
+            status, foreign = request(BACKEND, "/api/chats", {"name": title, "launch_profile_id": PROFILE}, token=bob)
+            eq(status, 200, "other chat")
+            eq(ok(path, search)["total"], 2, "foreign chat not listed")
+            eq(api(path, {**send, "chat_id": foreign["id"]})[0], 400, "other user's chat refused")
+            eq(request(BACKEND, path, send, token=bob)[0], 403, "plugin route is owner-only")
+        finally:
+            api(f"/api/users?id={other['id']}", None, "DELETE")
+
+        script({"text": "cancelled", "delay": 30}, {"text": "plugin answer"}, {"text": "browser answer"})
+        ok("/api/agent/turn", {"chat_id": chat, "prompt": "first"})
+        wait_for(lambda: len(calls("main")) == 1)
+        first = ok(path, note)
+        second = ok(path, send)
+        assert ok("/api/agent/turn", {"chat_id": chat, "prompt": "last"})["queued"]
+        waiting = state(chat)["queued"]
+        eq([m["id"] for m in waiting[:2]], [first, second], "stable queue ids")
+        eq([m["plugin_source"] for m in waiting], ["scenario/post", "scenario/post", None], "queue labels")
+        eq(roles(chat), ["user"], "no writes during generation")
+        ok("/api/agent/stop", {"chat_id": chat})
+        wait_for(lambda: len(calls("main")) == 3)
+        wait_idle(chat)
+        eq([m["content"] for m in messages(chat)], ["first", "note", "ask", "plugin answer", "last", "browser answer"], "one FIFO")
+        eq(roles(chat), ["user", "assistant", "user", "assistant", "user", "assistant"], "stored roles")
+        eq([m["plugin_source"] for m in messages(chat)], [None, "scenario/post", "scenario/post", None, None, None], "stored sources")
+        events = [e for e in ok(path) if e.get("chat_id", e.get("message", {}).get("chat_id")) == chat]
+        eq([e["queue_id"] for e in events], [first, second, second, waiting[2]["id"]], "store and completion receipts")
+        has(events[0]["blocked"], "handling an event", "recursive posting rejected")
+        eq(events[2]["reply"], "plugin answer", "exact answer for this request")
+        ok(path, {**note, "role": "user", "text": "image", "images": ["iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAC0lEQVR4nGNgQAYAAA4AAamRc7EAAAAASUVORK5CYII="]})
+        wait_for(lambda: len(messages(chat)) == 7)
+        eq(len(messages(chat)[-1]["images"]), 1, "image stored")
+        eq(len(calls("main")), 3, "append does not run the model")
+        ok(path, {**note, "text": "recorded"})
+        wait_for(lambda: len(messages(chat)) == 8)
+        latest = messages(chat)[-1]["id"]
+        eq(api("/api/agent/regenerate", {"chat_id": chat, "message_id": latest})[0], 409, "an append is not a model reply")
+
+        settings(auto_confirm=False)
+        write = {"name": "storage.write_file", "arguments": {"path": "/tmp/fake_post_%d.txt" % os.getpid(), "content": "x"}}
+        script({"tool_calls": [write]}, {"text": "after permission"})
+        request_id = ok(path, send)
+        wait_for(lambda: state(chat)["status"] == "waiting_for_permission")
+        ok("/api/agent/answer", {"chat_id": chat, "decisions": [{"index": 0, "allowance": "deny"}]})
+        wait_idle(chat)
+        wait_for(lambda: ok(path)[-1].get("reply") == "after permission")
+        eq([e["queue_id"] for e in ok(path)[-3:]], [request_id] * 3, "same id on storage, wait and answer")
+    finally:
+        settings()
+        api("/api/plugins/external/uninstall", {**key, "remove_data": True})
+
+
 @scenario
 def a_plugin_is_installed_from_a_file_updated_and_uninstalled_without_restarting_the_backend():
     """The owner uploads a plugin file, looks at what is in it, installs it, switches it on, and the model uses its tool; a higher

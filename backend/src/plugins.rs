@@ -1,5 +1,6 @@
 pub mod base;
 pub mod blueprint;
+pub mod chat;
 pub mod coding;
 pub mod env;
 pub mod events;

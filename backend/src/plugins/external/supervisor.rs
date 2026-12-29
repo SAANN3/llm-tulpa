@@ -115,6 +115,10 @@ impl Supervisor {
         *self.services.tools.lock().unwrap() = Some(tools);
     }
 
+    pub fn bind_chats(&self, chats: crate::plugins::chat::PluginChats) {
+        *self.services.chats.lock().unwrap() = Some(chats);
+    }
+
     pub fn bind_events(&self, events: crate::plugins::events::EventControl) {
         *self.services.events.lock().unwrap() = Some(events);
     }

@@ -69,6 +69,11 @@ Hooks beyond tools (`configure`, `enable`, `disable`, `on_event`, `prompt_sectio
 
 Use `type = "enum"` with stable string values and display labels for fixed choices. Use a tab select for choices that vary by user. Preserve unavailable saved values until the user chooses a replacement. See [settings and tabs](GUIDE.md#5-settings-a-tab-a-prompt-section).
 
+Use `host.agent_create_chat` or `host.agent_list_chats` to obtain ordinary owner chat ids. Never expose them to other users. For an existing owner chat, use `host.agent_post` only from an authorized action, outside observers.
+Use send to run the chat agent or append for history only. Match results by `queue_id`, never by
+the latest message. See [existing chats](PROTOCOL.md#existing-chats). Keep `agent_reply` for a
+plugin's separate, tool-free conversations.
+
 ## Several files and packages
 
 Split freely. `python3 main.py` puts the folder of `main.py` first on the import path, so `from sizes import readable` finds `sizes.py` beside it, and a sub-package is a sub-folder with an `__init__.py`. `examples/python-deps` is a complete example.

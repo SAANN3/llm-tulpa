@@ -42,9 +42,15 @@ pub enum PluginEventKind {
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PluginEvent<'a> {
-    MessageStored { user_id: i64, message: &'a Message },
+    MessageStored { user_id: i64, #[serde(skip_serializing_if = "Option::is_none")] queue_id: Option<i64>, message: &'a Message },
     RunStarted { user_id: i64, chat_id: i64, parent_chat_id: Option<i64>, state: &'a TurnState },
-    RunFinished { user_id: i64, chat_id: i64, state: &'a RunEnded },
+    RunFinished {
+        user_id: i64, chat_id: i64, state: &'a RunEnded,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        queue_id: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reply: Option<&'a str>,
+    },
     ToolStarted { user_id: i64, chat_id: i64, call: &'a ToolCallOut },
     ToolFinished { user_id: i64, chat_id: i64, call: &'a ToolCallOut, result: &'a Message },
     ChatCreated { user_id: i64, chat_id: i64, state: &'a Chat },
@@ -78,6 +84,7 @@ impl From<&PluginEvent<'_>> for PluginEventKind {
 }
 
 struct Subscription {
+    observing: Arc<AsyncRwLock<()>>,
     plugin: Weak<dyn Plugin>,
     instance: Arc<AtomicU64>,
     process: Arc<AtomicU64>,
@@ -100,6 +107,7 @@ pub struct PluginEvents {
 impl PluginEvents {
     pub fn control(self: &Arc<Self>) -> EventControl {
         EventControl {
+            observing: Default::default(),
             bus: Arc::downgrade(self),
             plugin: Arc::new(RwLock::new(None)),
             instance: Arc::new(AtomicU64::new(1)),
@@ -118,9 +126,10 @@ impl PluginEvents {
             let mut by_kind = self.by_kind.write().await;
             let Some(list) = by_kind.get_mut(&kind) else { return };
             list.retain(Subscription::alive);
-            list.iter().filter_map(|sub| sub.plugin.upgrade()).collect::<Vec<_>>()
+            list.iter().filter_map(|sub| Some((sub.plugin.upgrade()?, sub.observing.clone()))).collect::<Vec<_>>()
         };
-        for plugin in plugins {
+        for (plugin, observing) in plugins {
+            let _callback = observing.read().await;
             let label = format!("{}/{}", plugin.plugin_name(), plugin.plugin_subname());
             let callback = AssertUnwindSafe(plugin.on_event(&event)).catch_unwind();
             match tokio::time::timeout(OBSERVER_TIMEOUT, callback).await {
@@ -136,6 +145,7 @@ impl PluginEvents {
 /// One plugin's subscribe/unsubscribe handle. Created with its [`PluginEnv`].
 #[derive(Clone)]
 pub struct EventControl {
+    observing: Arc<AsyncRwLock<()>>,
     #[allow(dead_code)] // read by subscribe, which plugins call once they observe events
     bus: Weak<PluginEvents>,
     plugin: Arc<RwLock<Option<Weak<dyn Plugin>>>>,
@@ -147,6 +157,20 @@ pub struct EventControl {
 impl EventControl {
     pub(crate) fn attach(&self, plugin: &Arc<dyn Plugin>) {
         *self.plugin.write().unwrap() = Some(Arc::downgrade(plugin));
+    }
+
+    pub(super) fn check_active(&self) -> Result<(), PluginError> {
+        self.plugin.read().unwrap().as_ref().and_then(Weak::upgrade).map(|_| ()).ok_or_else(inactive)
+    }
+
+    /// Observers are awaited during message storage. A post from the same plugin
+    /// would wait for that storage lock or feed its own next observation.
+    pub(super) fn check_post(&self) -> Result<(), PluginError> {
+        self.check_active()?;
+        if self.observing.try_write().is_err() {
+            return Err(PluginError::InvalidState("cannot post while this plugin is handling an event".into()));
+        }
+        Ok(())
     }
 
     pub async fn subscribe(&self, kind: PluginEventKind) -> Result<(), PluginError> {
@@ -171,6 +195,7 @@ impl EventControl {
         if on {
             list.push(Subscription {
                 plugin,
+                observing: self.observing.clone(),
                 instance: self.instance.clone(),
                 process: self.process.clone(),
                 seen_instance,
@@ -181,6 +206,7 @@ impl EventControl {
     }
 
     pub(crate) async fn end_instance(&self) {
+        *self.plugin.write().unwrap() = None;
         self.instance.fetch_add(1, Ordering::Relaxed);
     }
 

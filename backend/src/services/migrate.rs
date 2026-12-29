@@ -6,7 +6,7 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBacken
 /// `if current < N { ... }` block to `run_migrations` that alters the existing tables in place
 /// (inside the same transaction) and bump this constant. A database *newer* than this build is
 /// refused rather than "fixed", so an older binary can't damage data a newer one wrote.
-const SCHEMA_VERSION: i32 = 35;
+const SCHEMA_VERSION: i32 = 36;
 
 /// Bumped when a release changes what the setup wizard configures. An install whose
 /// `schema_meta.setup_revision` is behind is offered the wizard again, with its current answers kept.
@@ -87,6 +87,13 @@ const V35_ADDITIONS: &str = "
     ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS fold_tokens INT NOT NULL DEFAULT 30000;
     ALTER TABLE user_settings DROP CONSTRAINT IF EXISTS user_settings_fold_mode_check;
     ALTER TABLE user_settings ADD CONSTRAINT user_settings_fold_mode_check CHECK (fold_mode IN ('fraction', 'tokens'));
+";
+
+const V36_ADDITIONS: &str = "
+    ALTER TABLE messages ADD COLUMN plugin_source TEXT;
+    ALTER TABLE queued_prompts ADD COLUMN plugin_source TEXT;
+    ALTER TABLE queued_prompts ADD COLUMN append_role TEXT
+        CHECK (append_role IN ('user', 'assistant') AND plugin_source IS NOT NULL OR append_role IS NULL);
 ";
 
 const V33_ADDITIONS: &str = "
@@ -577,6 +584,7 @@ pub async fn run_migrations(db: &DatabaseConnection) -> Result<(), DbErr> {
         Some(24) => return upgrade_v24_to_v26(db).await,
         Some(25) => return upgrade_v25_to_v26(db).await,
         Some(26) => return upgrade_v26_to_v27(db).await,
+        Some(35) => return upgrade_v35_to_v36(db).await,
         Some(34) => return upgrade_v34_to_v35(db).await,
         Some(33) => return upgrade_v33_to_v34(db).await,
         Some(32) => return upgrade_v32_to_v33(db).await,
@@ -609,9 +617,18 @@ pub async fn run_migrations(db: &DatabaseConnection) -> Result<(), DbErr> {
     Ok(())
 }
 
+async fn upgrade_v35_to_v36(db: &DatabaseConnection) -> Result<(), DbErr> {
+    let txn = db.begin().await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
+    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
+    txn.commit().await?;
+    Ok(())
+}
+
 async fn upgrade_v34_to_v35(db: &DatabaseConnection) -> Result<(), DbErr> {
     let txn = db.begin().await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
     txn.commit().await?;
     Ok(())
@@ -621,6 +638,7 @@ async fn upgrade_v33_to_v34(db: &DatabaseConnection) -> Result<(), DbErr> {
     let txn = db.begin().await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
     txn.commit().await?;
     Ok(())
@@ -631,6 +649,7 @@ async fn upgrade_v32_to_v33(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
     txn.commit().await?;
     Ok(())
@@ -642,6 +661,7 @@ async fn upgrade_v31_to_v32(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
     txn.commit().await?;
     Ok(())
@@ -654,6 +674,7 @@ async fn upgrade_v30_to_v31(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
     txn.commit().await?;
     Ok(())
@@ -667,6 +688,7 @@ async fn upgrade_v29_to_v30(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
     txn.commit().await
 }
@@ -681,6 +703,7 @@ async fn upgrade_v28_to_v29(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
     txn.commit().await
 }
@@ -696,6 +719,7 @@ async fn upgrade_v27_to_v28(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
     txn.commit().await
 }
@@ -712,6 +736,7 @@ async fn upgrade_v26_to_v27(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
     txn.commit().await
 }
@@ -729,6 +754,7 @@ async fn upgrade_v25_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
     txn.commit().await
 }
@@ -747,6 +773,7 @@ async fn upgrade_v24_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
     txn.commit().await
 }
@@ -766,6 +793,7 @@ async fn upgrade_v23_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
     txn.commit().await
 }
@@ -786,6 +814,7 @@ async fn upgrade_v22_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
     txn.commit().await
 }
@@ -807,6 +836,7 @@ async fn upgrade_v21_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -830,6 +860,7 @@ async fn upgrade_v20_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -854,6 +885,7 @@ async fn upgrade_v19_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -879,6 +911,7 @@ async fn upgrade_v18_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -905,6 +938,7 @@ async fn upgrade_v17_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -932,6 +966,7 @@ async fn upgrade_v16_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -960,6 +995,7 @@ async fn upgrade_v15_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -989,6 +1025,7 @@ async fn upgrade_v14_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -1019,6 +1056,7 @@ async fn upgrade_v13_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -1050,6 +1088,7 @@ async fn upgrade_v12_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -1093,6 +1132,7 @@ async fn upgrade_v2_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -1135,6 +1175,7 @@ async fn upgrade_v3_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -1175,6 +1216,7 @@ async fn upgrade_v4_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -1214,6 +1256,7 @@ async fn upgrade_v5_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -1252,6 +1295,7 @@ async fn upgrade_v6_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -1288,6 +1332,7 @@ async fn upgrade_v7_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -1320,6 +1365,7 @@ async fn upgrade_v11_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -1353,6 +1399,7 @@ async fn upgrade_v10_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -1389,6 +1436,7 @@ async fn upgrade_v9_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -1424,6 +1472,7 @@ async fn upgrade_v8_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -1637,6 +1686,7 @@ async fn create_schema(txn: &DatabaseTransaction) -> Result<(), DbErr> {
     txn.execute_unprepared(V33_ADDITIONS).await?;
     txn.execute_unprepared(V34_ADDITIONS).await?;
     txn.execute_unprepared(V35_ADDITIONS).await?;
+    txn.execute_unprepared(V36_ADDITIONS).await?;
     Ok(())
 }
 

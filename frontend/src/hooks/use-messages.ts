@@ -11,6 +11,7 @@ export type DisplayMessage =
     | {
     id?: number
     role: 'user' | 'assistant'
+    plugin_source?: string | null
     content: string
     created_at: string
     thinking?: string | null
@@ -63,6 +64,7 @@ const toDisplayMessages = (page: MessageOut[], queue: ToolArgsQueue = {args: []}
         return {
             id: m.id,
             role: m.role as 'user' | 'assistant',
+            plugin_source: m.plugin_source,
             content: m.content,
             created_at: m.created_at,
             thinking: m.thinking,

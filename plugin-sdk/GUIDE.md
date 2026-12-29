@@ -85,6 +85,29 @@ let control = Block::select("set_mode", "Mode", saved_mode, options);
 
 Pack the folder into a `.tulpa` file with `python3 plugin-sdk/python/pack.py notes/shout` (it names the file from the manifest, leaves out `target/`, `.venv/` and caches, and copies the Python SDK in if the plugin does not carry it), or put it in a git repository. On the Plugins page's Install tab the owner drops the file or gives the address, reads what is in it (the manifest, the commands that will run, the files) and installs it. A plugin of kind `source` that needs building names the command in `build`, and a plugin that needs something on the machine (a program, a library) says how to check for it in `check`, so the owner is told what is missing instead of a failed start.
 
+## Posting into an existing chat
+
+For an owner action, use a known chat id, search by name or create a chat. Save the id to reuse it. Subscribe to `run_finished` in `enable` first
+if you need the answer. Match the event's `queue_id` to the receipt and read `reply` when
+`state.reason` is `answered`.
+
+```python
+page = await host.agent_list_chats("reports", limit=20)
+chat_id = await host.agent_create_chat("Reports")
+request_id = await host.agent_post(chat_id, "Review the report", mode="send")
+await host.agent_post(chat_id, "The export is ready", mode="append", role="assistant")
+```
+
+```rust
+use tulpa_plugin::{ChatPost, PostRole};
+let page = host.agent_list_chats(Some("reports"), 20, 0).await?;
+let chat_id = host.agent_create_chat("Reports").await?;
+let request_id = host.agent_post(chat_id, "Review the report", ChatPost::Send { think: None }, &[], &[]).await?;
+host.agent_post(chat_id, "The export is ready", ChatPost::Append { role: PostRole::Assistant }, &[], &[]).await?;
+```
+
+See [existing chats](PROTOCOL.md#existing-chats) for permissions, attachments and event delivery.
+
 ## Where to look next
 
 - `examples/hello-world-python`: a setting, a tool, a tab, a prompt section and a route.

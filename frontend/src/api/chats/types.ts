@@ -41,6 +41,7 @@ export interface MessageToolCallOut {
 }
 
 export interface MessageOut {
+    plugin_source?: string | null
     id: number
     chat_id: number
     role: string

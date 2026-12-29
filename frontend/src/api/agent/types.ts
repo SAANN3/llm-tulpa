@@ -93,6 +93,8 @@ export interface TurnState {
 
 /** One prompt waiting behind the current turn. `images` is how many pictures are attached; the bytes are not in this poll. */
 export interface QueuedMessage {
+    plugin_source?: string | null
+    append_role?: 'user' | 'assistant' | null
     id: number
     prompt: string
     images: number

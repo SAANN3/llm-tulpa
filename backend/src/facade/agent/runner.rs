@@ -28,7 +28,7 @@ use super::history::History;
 use super::pending::{AgentToolCall, Allowance, Decision};
 use super::ChatOut;
 use tokio::sync::oneshot;
-use crate::services::chat_store::{ChatStore, MessageTimings, NewMessage};
+use crate::services::chat_store::{ChatStore, MessageTimings, NewMessage, QueuedMessage, QueuedPrompt};
 use crate::services::error::ErrorService;
 use crate::services::event_bus::{CallStatus, EventBus, RunEndReason, ServerEvent, StepList};
 use crate::services::file_store::FileStore;
@@ -104,16 +104,6 @@ pub struct TurnState {
     pub queued: Vec<QueuedMessage>,
 }
 
-/// One prompt waiting behind the chat's current turn. `images` is how many pictures are attached;
-/// their bytes are not in this poll.
-#[derive(Serialize, ToSchema)]
-pub struct QueuedMessage {
-    pub id: i64,
-    pub prompt: String,
-    pub images: u32,
-    pub file_ids: Vec<i64>,
-}
-
 /// A reply being written, as far as its pieces were sent (see `ServerEvent::ReplyPiece`).
 #[derive(Serialize, ToSchema)]
 pub struct ReplySoFarOut {
@@ -156,7 +146,7 @@ pub enum Policy {
 /// What a run starts with.
 enum Start {
     /// The user's prompt, already stored.
-    Prompt,
+    Prompt { request: Option<i64> },
     /// A finished background job (or sub-agent): its notice is the reason for the run.
     Wake,
     /// The model answers again where it answered last, and the old reply (`replace`) goes once the
@@ -170,7 +160,7 @@ enum Start {
 
 /// How a run ended.
 enum RunEnd {
-    Answered,
+    Answered(String),
     StepLimit,
     Stopped,
     WaitingForPermission,
@@ -225,6 +215,12 @@ impl Drop for RunSlot {
     }
 }
 
+#[derive(Default)]
+struct TurnProgress {
+    steps: u32,
+    plugin_request: Option<i64>,
+}
+
 #[derive(Clone)]
 pub(super) struct TurnRunner {
     chat_store: Arc<ChatStore>,
@@ -248,7 +244,7 @@ pub(super) struct TurnRunner {
     last_ends: Arc<Mutex<HashMap<i64, RunEnded>>>,
     /// The model calls a chat's turn has made so far, kept across a wait for permission: the user's step limit is
     /// for the turn, and each answer starts a new run.
-    turn_steps: Arc<Mutex<HashMap<i64, u32>>>,
+    turn_progress: Arc<Mutex<HashMap<i64, TurnProgress>>>,
 }
 
 impl TurnRunner {
@@ -280,7 +276,7 @@ impl TurnRunner {
             queues: Arc::new(Mutex::new(HashMap::new())),
             thinks: Arc::new(Mutex::new(HashMap::new())),
             last_ends: Arc::new(Mutex::new(HashMap::new())),
-            turn_steps: Arc::new(Mutex::new(HashMap::new())),
+            turn_progress: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -311,26 +307,37 @@ impl TurnRunner {
     ) -> Result<StartedTurn, ErrorService> {
         self.check_chat_policy(chat_id, policy).await?;
         let _queue = self.queue_lock(chat_id).lock_owned().await;
-        // A service or sub-agent chat still refuses: its caller is driving the run and has to wait itself.
-        let busy = self.has_run(chat_id) || self.waiting_for_permission(chat_id).await?;
-        if busy && matches!(policy, Policy::Attended) {
-            self.chat_store.enqueue_prompt(chat_id, prompt, images, file_ids, think).await?;
-            self.events.publish(ServerEvent::QueueChanged { chat_id });
+        let item = QueuedPrompt { prompt, images, file_ids, think, ..Default::default() };
+        if matches!(policy, Policy::Attended) && (self.has_run(chat_id) || self.waiting_for_permission(chat_id).await?
+            || self.chat_store.has_queued_prompt(chat_id).await?) {
+            self.enqueue(chat_id, item).await?;
             return Ok(StartedTurn { user_message_id: 0, queued: true, run: RunHandle::closed() });
         }
-        let slot = match self.claim(chat_id) {
-            Ok(slot) => slot,
-            Err(_) if matches!(policy, Policy::Attended) => {
-                self.chat_store.enqueue_prompt(chat_id, prompt, images, file_ids, think).await?;
-                self.events.publish(ServerEvent::QueueChanged { chat_id });
-                return Ok(StartedTurn { user_message_id: 0, queued: true, run: RunHandle::closed() });
-            }
-            Err(e) => return Err(e),
-        };
-        self.begin_prompt(slot, prompt, images, file_ids, think, policy).await
+        self.begin_prompt(self.claim(chat_id)?, item, None, policy).await
     }
 
-    async fn begin_prompt(&self, slot: RunSlot, prompt: String, images: Vec<String>, file_ids: Vec<i64>, think: Option<ThinkChoice>, policy: Policy) -> Result<StartedTurn, ErrorService> {
+    async fn enqueue(&self, chat_id: i64, item: QueuedPrompt) -> Result<i64, ErrorService> {
+        let id = self.chat_store.enqueue_prompt(chat_id, item).await?;
+        self.events.publish(ServerEvent::QueueChanged { chat_id });
+        Ok(id)
+    }
+
+    /// The queue id lets a plugin match the eventual answer even if another run is still in progress.
+    pub(super) async fn post(&self, chat_id: i64, item: QueuedPrompt) -> Result<i64, ErrorService> {
+        self.check_chat_policy(chat_id, Policy::Attended).await?;
+        let guard = self.queue_lock(chat_id).lock_owned().await;
+        let id = self.enqueue(chat_id, item).await?;
+        drop(guard);
+        self.wake_queue(chat_id);
+        Ok(id)
+    }
+
+    fn wake_queue(&self, chat_id: i64) {
+        let runner = self.clone();
+        tokio::spawn(async move { runner.promote_queue(chat_id).await });
+    }
+
+    async fn begin_prompt(&self, slot: RunSlot, item: QueuedPrompt, queue_id: Option<i64>, policy: Policy) -> Result<StartedTurn, ErrorService> {
         let chat_id = slot.chat_id;
         // A call a crash cut short gets its result before this message, so the history stays in order
         if matches!(policy, Policy::Service) {
@@ -339,48 +346,36 @@ impl TurnRunner {
             self.tool_calls.settle_interrupted(chat_id).await?;
         }
 
-        // A file can be uploaded before any chat exists to attach it to (the home page's case): this is the
-        // moment it becomes this chat's. A no-op for a file already uploaded with a real `chat_id`.
-        for &file_id in &file_ids {
-            self.file_store.attach_to_chat(file_id, chat_id).await?;
-        }
-        let stored = self.store_user_message(chat_id, prompt, images, file_ids).await?;
-
-        let run = self.spawn(slot, think, Start::Prompt, policy);
+        let request = item.plugin_source.as_ref().and(queue_id);
+        let think = item.think.clone();
+        let stored = self.store_prompt(chat_id, item, queue_id).await?;
+        let run = self.spawn(slot, think, Start::Prompt { request }, policy);
         Ok(StartedTurn { user_message_id: stored, queued: false, run })
     }
 
-    async fn queued_messages(&self, chat_id: i64) -> Vec<QueuedMessage> {
-        self.chat_store.queued_messages(chat_id).await.unwrap_or_default().into_iter().map(|item| QueuedMessage {
-            id: item.id,
-            prompt: item.prompt,
-            images: item.images,
-            file_ids: item.file_ids,
-        }).collect()
-    }
-
-    /// Starts the oldest waiting prompt, once the chat is free and not waiting for permission.
-    /// A prompt that cannot start goes back to the front.
+    /// Drain history-only messages in order, then start at most one run. A failed
+    /// delivery keeps its original position and id until the message transaction commits.
     async fn promote_queue(&self, chat_id: i64) {
         let _queue = self.queue_lock(chat_id).lock_owned().await;
         if self.has_run(chat_id) || self.waiting_for_permission(chat_id).await.unwrap_or(true) {
             return;
         }
-        let Ok(Some(next)) = self.chat_store.pop_queued_prompt(chat_id).await else {
-            return;
-        };
-        self.events.publish(ServerEvent::QueueChanged { chat_id });
-        let crate::services::chat_store::QueuedPrompt { prompt, images, file_ids, think } = next;
-        let start = async {
-            self.check_chat_policy(chat_id, Policy::Attended).await?;
-            let slot = self.claim(chat_id)?;
-            self.begin_prompt(slot, prompt.clone(), images.clone(), file_ids.clone(), think.clone(), Policy::Attended).await
-        }.await;
-        if let Err(e) = start {
-            tracing::warn!(chat_id, "a queued message didn't start: {}", e.message.as_deref().unwrap_or("unknown error"));
-            let _ = self.chat_store.requeue_prompt_front(chat_id, prompt, images, file_ids, think).await;
-            self.events.publish(ServerEvent::QueueChanged { chat_id });
+        if let Err(e) = self.deliver_waiting(chat_id).await {
+            tracing::warn!(chat_id, "queued message delivery failed: {}", e.message.as_deref().unwrap_or("unknown error"));
         }
+    }
+
+    async fn deliver_waiting(&self, chat_id: i64) -> Result<(), ErrorService> {
+        while let Some((id, item)) = self.chat_store.next_queued_prompt(chat_id).await? {
+            self.check_chat_policy(chat_id, Policy::Attended).await?;
+            if item.append_role.is_none() {
+                self.begin_prompt(self.claim(chat_id)?, item, Some(id), Policy::Attended).await?;
+                break;
+            }
+            self.suggestion.cancel(chat_id);
+            self.store_prompt(chat_id, item, Some(id)).await?;
+        }
+        Ok(())
     }
 
     /// Starts whatever was still waiting when the process came back up.
@@ -434,7 +429,7 @@ impl TurnRunner {
         if reply.id != message_id {
             return Err(not_regenerable("it isn't the newest message"));
         }
-        if reply.role != "assistant" || !reply.tool_calls.is_empty() {
+        if reply.role != "assistant" || reply.plugin_source.is_some() || !reply.tool_calls.is_empty() {
             return Err(not_regenerable("only a plain reply can be"));
         }
         if before.role != "user" {
@@ -557,6 +552,7 @@ impl TurnRunner {
             return Err(ErrorService::new(StatusCode::CONFLICT, "the chat has no run to stop"));
         }
         self.turn.release(chat_id);
+        self.turn_progress.lock().unwrap().remove(&chat_id);
         self.tool_calls.cancel_pending(chat_id).await?;
         self.chat_store.clear_unseen_end(chat_id).await?;
         self.last_ends.lock().unwrap().remove(&chat_id);
@@ -570,10 +566,13 @@ impl TurnRunner {
 
     /// Drops one prompt waiting behind this chat's turn.
     pub(super) async fn drop_queued(&self, chat_id: i64, id: i64) -> Result<(), ErrorService> {
+        let _queue = self.queue_lock(chat_id).lock_owned().await;
         if !self.chat_store.delete_queued_prompt(chat_id, id).await? {
             return Err(ErrorService::new(StatusCode::NOT_FOUND, "that queued message is gone"));
         }
         self.events.publish(ServerEvent::QueueChanged { chat_id });
+        // The removed head may have been blocking delivery (e.g. a deleted attachment).
+        self.wake_queue(chat_id);
         Ok(())
     }
 
@@ -604,7 +603,7 @@ impl TurnRunner {
                 }),
                 call: snapshot.call,
                 steps: snapshot.steps,
-                queued: self.queued_messages(chat_id).await,
+                queued: self.chat_store.queued_messages(chat_id).await?,
             });
         }
         // Only for a chat with no run: while one goes on, a pending call is just between the model's
@@ -626,7 +625,7 @@ impl TurnRunner {
             reply: None,
             call: None,
             steps: vec![],
-            queued: self.queued_messages(chat_id).await,
+            queued: self.chat_store.queued_messages(chat_id).await?,
         })
     }
 
@@ -668,7 +667,7 @@ impl TurnRunner {
             RunEnd::Subagent(result) => Ok(result),
             RunEnd::Failed(e) => Err(e),
             RunEnd::Stopped => Ok(SubagentResult::Incomplete("the sub-agent was stopped".to_string())),
-            RunEnd::Answered | RunEnd::StepLimit | RunEnd::WaitingForPermission | RunEnd::NothingToDo => {
+            RunEnd::Answered(_) | RunEnd::StepLimit | RunEnd::WaitingForPermission | RunEnd::NothingToDo => {
                 Ok(SubagentResult::Incomplete("the sub-agent's run ended without a result".to_string()))
             }
         }
@@ -699,8 +698,10 @@ impl TurnRunner {
             if !matches!(start, Start::Wake) {
                 // The previous run's ending is no longer news
                 runner.last_ends.lock().unwrap().remove(&chat_id);
-                if !matches!(start, Start::Answer { .. }) {
-                    runner.turn_steps.lock().unwrap().remove(&chat_id);
+                if let Start::Prompt { request } = &start {
+                    runner.turn_progress.lock().unwrap().insert(chat_id, TurnProgress { steps: 0, plugin_request: *request });
+                } else if !matches!(start, Start::Answer { .. }) {
+                    runner.turn_progress.lock().unwrap().remove(&chat_id);
                 }
                 runner.announce_start(chat_id, &run).await;
             }
@@ -720,12 +721,12 @@ impl TurnRunner {
             };
             // A job that ended during the run's last model call found the chat busy and was not woken for:
             // look again once the chat is free (a wake-up with nothing to report ends at once)
-            let look_again = matches!(policy, Policy::Attended) && matches!(end, RunEnd::Answered | RunEnd::StepLimit);
+            let look_again = matches!(policy, Policy::Attended) && matches!(end, RunEnd::Answered(_) | RunEnd::StepLimit);
             // The end is recorded and told before the chat is free, so a new run's start can't come first; the state
             // already says idle (the run is marked ended), which is what a page asking on `RunEnded` needs
             let ended = runner.finish(chat_id, &end, &run).await;
             // After a user's run that answered, not a stop, a failure or a sub-agent's run
-            if matches!(policy, Policy::Attended) && matches!(end, RunEnd::Answered) {
+            if matches!(policy, Policy::Attended) && matches!(end, RunEnd::Answered(_)) {
                 runner.suggestion.start(chat_id);
             }
             let hold_for_permission = matches!(end, RunEnd::WaitingForPermission);
@@ -761,13 +762,14 @@ impl TurnRunner {
 
     /// Records how a run ended and tells whoever is watching.
     async fn finish(&self, chat_id: i64, end: &RunEnd, run: &RunTracker) -> Option<RunEnded> {
+        let request = self.turn_progress.lock().unwrap().get(&chat_id).and_then(|p| p.plugin_request);
         // Only a wait for permission keeps the turn going (its claim on the model server and its step count)
         if !matches!(end, RunEnd::WaitingForPermission) {
             self.turn.release(chat_id);
-            self.turn_steps.lock().unwrap().remove(&chat_id);
+            self.turn_progress.lock().unwrap().remove(&chat_id);
         }
         let (reason, detail, status) = match end {
-            RunEnd::Answered => (RunEndReason::Answered, None, None),
+            RunEnd::Answered(_) => (RunEndReason::Answered, None, None),
             RunEnd::StepLimit => (RunEndReason::StepLimit, None, None),
             RunEnd::Stopped => (RunEndReason::Stopped, None, None),
             RunEnd::WaitingForPermission => (RunEndReason::WaitingForPermission, None, None),
@@ -798,7 +800,11 @@ impl TurnRunner {
         // Stored before the event goes out: a page that reads the chat list on `run_ended` must find it
         self.record_end(chat_id, reason).await;
         if let Some(user_id) = run.user_id {
-            self.plugin_events.fire(PluginEvent::RunFinished { user_id, chat_id, state: &ended }).await;
+            let reply = match end {
+                RunEnd::Answered(text) if request.is_some() => Some(text.as_str()),
+                _ => None,
+            };
+            self.plugin_events.fire(PluginEvent::RunFinished { user_id, chat_id, state: &ended, queue_id: request, reply }).await;
         }
         self.events.publish(ServerEvent::RunEnded { chat_id, reason, detail, started_at: run.started_at, eval_tokens: run.eval_tokens, status });
         Some(ended)
@@ -871,7 +877,7 @@ impl TurnRunner {
         let mut replace = None;
         let mut wake = false;
         // An answer continues the turn it answers: the step limit counts the whole turn
-        let mut steps = if matches!(start, Start::Answer { .. }) { self.turn_steps.lock().unwrap().get(&chat_id).copied().unwrap_or(0) } else { 0 };
+        let mut steps = if matches!(start, Start::Answer { .. }) { self.turn_progress.lock().unwrap().get(&chat_id).map_or(0, |p| p.steps) } else { 0 };
         match start {
             Start::Answer { decisions } => {
                 // The answers come first: the calls they are about run before the model is asked anything
@@ -883,7 +889,7 @@ impl TurnRunner {
             }
             Start::Regenerate { replace: old } => replace = Some(old),
             Start::Wake => wake = true,
-            Start::Prompt | Start::Subagent => {}
+            Start::Prompt { .. } | Start::Subagent => {}
         }
 
         let mut failed_return: Option<FailedReturn> = None;
@@ -936,7 +942,7 @@ impl TurnRunner {
                 StepOut::Reply(out) => out,
             };
             steps += 1;
-            self.turn_steps.lock().unwrap().insert(chat_id, steps);
+            self.turn_progress.lock().unwrap().entry(chat_id).or_default().steps = steps;
             first = false;
             if let Some(old) = replace.take() {
                 self.chat_store.delete_message(chat_id, old).await?;
@@ -964,7 +970,7 @@ impl TurnRunner {
                     };
                     return Ok(RunEnd::Subagent(result));
                 }
-                return Ok(if step_limit.is_some() { RunEnd::StepLimit } else { RunEnd::Answered });
+                return Ok(if step_limit.is_some() { RunEnd::StepLimit } else { RunEnd::Answered(out.content) });
             }
 
             match self.run_tools(chat_id, policy, auto_confirm, None, &run).await? {
@@ -1095,11 +1101,23 @@ impl TurnRunner {
         images: Vec<String>,
         file_ids: Vec<i64>,
     ) -> Result<i64, ErrorService> {
+        self.store_prompt(chat_id, QueuedPrompt { prompt, images, file_ids, ..Default::default() }, None).await
+    }
+
+    async fn store_prompt(&self, chat_id: i64, item: QueuedPrompt, queue_id: Option<i64>) -> Result<i64, ErrorService> {
+        let QueuedPrompt { prompt, images, file_ids, append_role, .. } = item;
+        // An upload made before the chat existed becomes this chat's on delivery.
+        if !file_ids.is_empty() {
+            let user_id = self.chat_store.chat(chat_id).await?.user_id;
+            for &file_id in &file_ids {
+                self.file_store.attach_to_chat(file_id, chat_id, user_id).await?;
+            }
+        }
         let stored = self
             .chat_store
-            .new_message(NewMessage {
+            .store_message(NewMessage {
                 chat_id,
-                role: "user".to_string(),
+                role: append_role.unwrap_or_else(|| "user".to_string()),
                 content: prompt,
                 tool_name: None,
                 thinking: None,
@@ -1112,8 +1130,11 @@ impl TurnRunner {
                 prompt_tokens: None,
                 eval_tokens: None,
                 timings: MessageTimings::default(),
-            })
+            }, queue_id)
             .await?;
+        if queue_id.is_some() {
+            self.events.publish(ServerEvent::QueueChanged { chat_id });
+        }
         self.events.publish(ServerEvent::MessagesChanged { chat_id });
         Ok(stored.id)
     }
