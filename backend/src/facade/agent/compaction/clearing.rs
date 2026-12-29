@@ -254,6 +254,7 @@ mod tests {
 
     fn message(id: i64, role: &str, content: String, calls: Vec<ToolCallOut>) -> Message {
         Message {
+            plugin_source: None,
             id,
             chat_id: 1,
             role: role.to_string(),

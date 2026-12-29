@@ -29,5 +29,6 @@ pub mod tool_selection_store;
 pub mod stt;
 pub mod tls;
 pub mod system_load;
+mod registry;
 pub mod tools;
 pub mod user_store;

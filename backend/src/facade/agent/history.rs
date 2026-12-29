@@ -497,6 +497,7 @@ mod tests {
 
     fn make_test_message(role: &str, content: &str, thinking: Option<&str>, file_ids: Vec<i64>) -> Message {
         Message {
+            plugin_source: None,
             id: 1,
             chat_id: 1,
             role: role.to_string(),

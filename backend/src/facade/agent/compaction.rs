@@ -728,6 +728,7 @@ mod tests {
     #[test]
     fn a_tool_call_costs_its_arguments_and_every_message_its_template_overhead() {
         let message = |tool_calls: Vec<ToolCallOut>| Message {
+            plugin_source: None,
             id: 1,
             chat_id: 1,
             role: "assistant".to_string(),
