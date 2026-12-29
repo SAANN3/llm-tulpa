@@ -1,6 +1,8 @@
 mod cache;
+mod commands;
 mod config;
 mod facade;
+mod literal;
 mod plugins;
 mod routes;
 mod services;

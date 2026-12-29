@@ -2,6 +2,7 @@ pub mod blueprints;
 pub mod agent;
 pub mod auth;
 pub mod chats;
+pub mod commands;
 pub mod events;
 pub mod files;
 pub mod folders;

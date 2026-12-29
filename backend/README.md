@@ -74,12 +74,30 @@ A model must be installed before a chat or a user's default can be bound to it.
 ## First run and accounts
 The app is multi-user. The first account created (through the wizard) is the **owner**; only the owner can create or delete additional users, from the in-app Users page. There is no open self-registration. Sessions are JWTs (30-day TTL) sent as `Authorization: Bearer`; the frontend stores the token in `localStorage`. All chat/settings/file data is per-user.
 
+## Command API
+
+`GET /api/commands` lists the signed-in user's commands and their ordered parameters.
+`POST /api/commands/execute` takes a `chat_id` for one of that user's ordinary chats and an
+`input`. For a command registered as `example.say`, these inputs are equivalent:
+
+```json
+{"type":"line","line":"/example.say 123 \"Hello world\" 456"}
+{"type":"named","name":"example.say","arguments":{"id":123,"text":"Hello world","other":456}}
+```
+
+Single or double quotes group an argument. An unquoted final string takes the remaining text.
+Use JSON for numbers, booleans, arrays and objects. Quote JSON containing spaces as one argument.
+Optional positional arguments come last. Both forms use the same schema and enum choices.
+Commands are separate from model tools. Sending a chat message never invokes the parser.
+The command result goes back to the caller without being added to chat history.
+
 ## Structure
 ```
 src/
 ├── main.rs      # loads the config, wires up services (or starts in setup mode), starts the server
 ├── config.rs    # settings.json — every backend setting, load/save, platform path resolution, JWT secret
 ├── state.rs     # AppState — Arc handles + services behind RwLock<Option> (populated once a DB is configured)
+├── commands/    # command definitions and argument parsing, dispatched through services/commands.rs
 ├── routes/      # HTTP layer, one folder per domain (auth/, setup/, users/ + the rest)
 ├── facade/      # orchestration layer between routes and services (agent, prompt, stats)
 ├── services/    # backend integrations and persistence; bootstrap.rs connects + builds every

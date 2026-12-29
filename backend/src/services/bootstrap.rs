@@ -23,7 +23,7 @@ use crate::plugins::registry::PluginRegistry;
 use crate::plugins::schema::PluginSchema;
 use crate::services::{
     blueprint_store::{BlueprintStore, BlueprintStoreError},
-    chat_store::ChatStore, error::ErrorService, event_bus::EventBus, external_plugin_store::ExternalPluginStore, file_store::FileStore,
+    chat_store::ChatStore, commands::CommandService, error::ErrorService, event_bus::EventBus, external_plugin_store::ExternalPluginStore, file_store::FileStore,
     folder_store::FolderStore, job_store::JobStore, launch_store::LaunchStore,
     llama_runtime::LlamaRuntime, llm::LlmProviders, memory_store::MemoryStore, migrate::run_migrations, preset_store::PresetStore,
     migrate::adopt_legacy_data, model_store::ModelStore, permission_store::PermissionStore,
@@ -40,6 +40,7 @@ pub struct AppServices {
     db: DatabaseConnection,
     pub user_store: Arc<UserStore>,
     pub chat_store: Arc<ChatStore>,
+    pub commands: Arc<CommandService>,
     pub settings_store: Arc<SettingsStore>,
     pub tool_selection: Arc<ToolSelectionStore>,
     pub model_store: Arc<ModelStore>,
@@ -362,6 +363,7 @@ pub async fn bootstrap(
     blueprints.initialize().await.map_err(BootstrapError::Blueprints)?;
 
     let services = AppServices {
+        commands: Arc::new(CommandService::new(Vec::new())),
         db,
         user_store,
         chat_store,

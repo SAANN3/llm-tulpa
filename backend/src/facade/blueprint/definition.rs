@@ -6,6 +6,8 @@ use utoipa::ToSchema;
 use crate::services::{llm::ThinkChoice, tool_selection_store::ToolMode};
 use crate::tools::base::PropertyType;
 
+pub use crate::literal::Literal;
+
 pub const SCHEMA_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -291,20 +293,6 @@ impl Operation {
 pub enum PathPart {
     Field(String),
     Index(u32),
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-#[serde(untagged)]
-pub enum Literal {
-    Null,
-    Boolean(bool),
-    Integer(i64),
-    Number(f64),
-    String(String),
-    #[schema(no_recursion)]
-    Array(Vec<Literal>),
-    #[schema(no_recursion)]
-    Object(BTreeMap<String, Literal>),
 }
 
 /// Stored in the blueprint row, never in the workflow document or a timer node.
