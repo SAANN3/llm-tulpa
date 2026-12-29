@@ -333,7 +333,9 @@ def stop_current_during_tool_continues_queue():
 def stop_in_the_middle_of_a_fold_ends_the_run_and_clears_the_steps():
     """A fold is part of the run: stopping while its calls are going drops them, the run ends as stopped and the checklist
     is gone from the state (and from the pages, which are told no list is left)."""
-    settings()
+    # In a 40,960-token window the previous 25k reply must stay below the trigger,
+    # and adding BIG must cross it before the next request, not after a saved reply.
+    settings(fold_mode="fraction", fold_fraction=0.70)
     chat = new_chat("fold-stop")
     events = collect_events()
     script({"text": "Noted.", "prompt_tokens": 25000}, {"text": "Noted again.", "prompt_tokens": 25000}, {"text": "And again.", "prompt_tokens": 25000})
@@ -347,6 +349,7 @@ def stop_in_the_middle_of_a_fold_ends_the_run_and_clears_the_steps():
     s = wait_idle(chat, 10)
     assert time.time() - t0 < 3, "the run ends at once, not when the fold would have"
     eq(s["last_end"]["reason"], "stopped", "run end")
+    eq(len(calls("main")), 2, "stopped before the third model request")
     eq(s["steps"], [], "no steps in the state")
     time.sleep(0.3)
     last = [e["lists"] for e in events if e.get("chat_id") == chat and e["type"] == "run_steps"][-1]
