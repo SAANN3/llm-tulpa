@@ -66,8 +66,7 @@ pub async fn create_chat(
         }
         (None, Some(model)) => {
             let provider = body.provider.as_deref().unwrap_or(crate::facade::launch::MANAGED_PROVIDER);
-            state.require_installed_model(&services, provider, model).await?;
-            ChatStart::Model(services.model_store.ensure(provider, model).await?.id)
+            ChatStart::Model(services.launches.installed_model(provider, model).await?.id)
         }
         (None, None) => ChatStart::Default,
     };

@@ -42,8 +42,7 @@ pub async fn set_model(
     services.chat_store.owned_chat(auth.id, body.chat_id).await?;
 
     let provider = body.provider.as_deref().unwrap_or(DEFAULT_PROVIDER);
-    state.require_installed_model(&services, provider, &body.model).await?;
-    let model = services.model_store.ensure(provider, &body.model).await?;
+    let model = services.launches.installed_model(provider, &body.model).await?;
     services.chat_store.set_model(body.chat_id, model.id).await?;
 
     Ok(StatusCode::NO_CONTENT)

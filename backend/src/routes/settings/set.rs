@@ -34,7 +34,7 @@ pub async fn set_settings(
             Some(provider) => provider.clone(),
             None => services.settings_store.settings(auth.id).await?.llm_provider,
         };
-        state.require_installed_model(&services, &provider, model).await?;
+        services.launches.require_installed_model(&provider, model).await?;
     }
 
     if let Some(profile_id) = body.launch_profile_id {

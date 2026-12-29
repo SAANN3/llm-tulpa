@@ -363,7 +363,7 @@ pub async fn bootstrap(
     blueprints.initialize().await.map_err(BootstrapError::Blueprints)?;
 
     let services = AppServices {
-        commands: Arc::new(CommandService::new(Vec::new())),
+        commands: Arc::new(CommandService::new(crate::commands::builtin::collect(&agent, &chat_store, &job_store, &launches))),
         db,
         user_store,
         chat_store,

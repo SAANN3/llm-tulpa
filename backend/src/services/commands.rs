@@ -5,7 +5,7 @@ use super::{
     error::ErrorService,
     registry::{Registrable, Registry},
 };
-use crate::commands::{Command, CommandDefinition, CommandInput, CommandResult};
+use crate::commands::{Command, CommandContext, CommandDefinition, CommandInput, CommandResult};
 
 pub type CommandService = Registry<dyn Command>;
 
@@ -44,6 +44,6 @@ impl CommandService {
             CommandInput::Named { arguments, .. } => arguments,
         };
         definition.validate_arguments(&mut arguments).map_err(bad)?;
-        command.execute(&chat, arguments).await
+        command.execute(&CommandContext::new(&chat, self), arguments).await
     }
 }

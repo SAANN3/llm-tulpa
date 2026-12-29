@@ -11,7 +11,7 @@ use utoipa::ToSchema;
 use crate::services::{
     model_folder::ModelFolder,
     error::ErrorService,
-    launch_store::LaunchStore,
+    launch_store::{LaunchProfile, LaunchStore},
     llama_runtime::LlamaRuntime,
     llm::{CallParams, ChatMessage, LaunchRequest, LlmProviders, ThinkChoice},
     model_store::{ModelRef, ModelStore, ModelStoreErrors},
@@ -66,6 +66,43 @@ impl LaunchFacade {
         // Said in the other user's "in use by ..." message, so a missing user is no reason to fail.
         let holder = self.users.get(user_id).await.ok().flatten().map(|u| u.username).unwrap_or_else(|| format!("user {user_id}"));
         Ok(Some(LaunchRequest { model_file: dir.join(&model.name), model_root: dir.clone(), profile, holder }))
+    }
+
+    pub async fn registered_models(&self) -> Result<(Vec<ModelRef>, Vec<LaunchProfile>), ErrorService> {
+        let mut models = Vec::new();
+        for provider in self.models.providers().await? {
+            models.extend(self.models.list(&provider).await?);
+        }
+        Ok((models, self.launch.list(None).await?))
+    }
+
+    /// Refuses a model that isn't really there, before it gets registered and bound to a chat or
+    /// a user's settings: `ModelStore::ensure` would happily register any string, and every
+    /// later turn would then fail against a model Ollama has never heard of. Installed models
+    /// (per Ollama, live) pass; if Ollama can't be asked, only one already registered does.
+    pub async fn require_installed_model(&self, provider: &str, name: &str) -> Result<(), ErrorService> {
+        // A llama-server serves only the model it has loaded, so what it lists says nothing about
+        // which model files exist: for the one the backend runs itself, registered is installed.
+        let installed = match self.providers.get(provider) {
+            Ok(_) if provider == MANAGED_PROVIDER => None,
+            Ok(provider) => provider.list_local_models().await.ok().map(|models| models.iter().any(|m| m.name == name)),
+            Err(_) => None,
+        };
+
+        let known = match installed {
+            Some(installed) => installed,
+            None => self.models.is_registered(provider, name).await?,
+        };
+        if known {
+            Ok(())
+        } else {
+            Err(ErrorService::new(StatusCode::BAD_REQUEST, format!("model '{name}' isn't installed")))
+        }
+    }
+
+    pub async fn installed_model(&self, provider: &str, name: &str) -> Result<ModelRef, ErrorService> {
+        self.require_installed_model(provider, name).await?;
+        Ok(self.models.ensure(provider, name).await?)
     }
 
     /// Resolves an explicit model/profile, or the user's default binding when model_id is absent.

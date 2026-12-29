@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Added
-- The authenticated command API lists available commands and accepts a slash command or typed named arguments. Results stay out of chat history.
+- The authenticated command API lists available commands and accepts a slash command or typed named arguments. Built-ins include `/help`, `/context`, `/model`, `/queue`, `/jobs` and `/stop`. Results stay out of chat history.
 - Plugins can create and search owner chats, queue a message, start a turn or add a user or assistant message to history. The queue and chat show which plugin posted it. Schema version 36.
 - In chat, **Stop current** moves on to the next waiting message. Its menu lets you **Clear queue** while the current run continues or **Stop all** to cancel both. Deleting the queue asks for confirmation.
 - Plugins can offer labelled choices in owner settings and per-user tabs. Tool arguments and blueprint nodes support the same string choices. Saved choices that disappear after an update are marked unavailable.

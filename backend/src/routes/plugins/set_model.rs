@@ -56,8 +56,7 @@ pub async fn set_plugin_model(
         services.model_store.set_plugin_model(&body.plugin_name, &body.plugin_subname, profile.model_id, Some(profile.id)).await?;
     } else if let Some(name) = &body.model {
         let provider = body.provider.as_deref().unwrap_or(DEFAULT_PROVIDER);
-        state.require_installed_model(&services, provider, name).await?;
-        let model = services.model_store.ensure(provider, name).await?;
+        let model = services.launches.installed_model(provider, name).await?;
         services.model_store.set_plugin_model(&body.plugin_name, &body.plugin_subname, model.id, None).await?;
     } else {
         services.model_store.clear_plugin_model(&body.plugin_name, &body.plugin_subname).await?;

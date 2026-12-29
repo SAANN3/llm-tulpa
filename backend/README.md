@@ -90,6 +90,20 @@ Use JSON for numbers, booleans, arrays and objects. Quote JSON containing spaces
 Optional positional arguments come last. Both forms use the same schema and enum choices.
 Commands are separate from model tools. Sending a chat message never invokes the parser.
 The command result goes back to the caller without being added to chat history.
+Render by result type. `text` carries plain text, `table` carries column labels and rows of strings,
+and `select` carries a title and labelled options. Only after an explicit selection, invoke the
+same command again with the chosen option’s `arguments` using the named form. A preselected
+option describes current state and never triggers a call by itself.
+
+| Command | Result |
+|---|---|
+| `/help` | Available commands and their ordered parameters for this user |
+| `/context` | Used tokens, window size, compaction threshold and whether usage was measured |
+| `/model` | Registered models and launch profiles, with the current binding selected |
+| `/model "model name" [provider] [profile_id]` | Switch this chat to an installed model for subsequent turns. The provider defaults to the current one. A profile must belong to the requested model. |
+| `/queue` | Waiting messages in delivery order |
+| `/jobs` | Background jobs for this chat, oldest first |
+| `/stop` | Stop the current turn or permission wait and continue the queue. An idle chat returns HTTP 409. |
 
 ## Structure
 ```

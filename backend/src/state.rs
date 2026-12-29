@@ -126,30 +126,6 @@ impl AppState {
         })
     }
 
-    /// Refuses a model that isn't really there, before it gets registered and bound to a chat or
-    /// a user's settings: `ModelStore::ensure` would happily register any string, and every
-    /// later turn would then fail against a model Ollama has never heard of. Installed models
-    /// (per Ollama, live) pass; if Ollama can't be asked, only one already registered does.
-    pub async fn require_installed_model(&self, services: &AppServices, provider: &str, name: &str) -> Result<(), ErrorService> {
-        // A llama-server serves only the model it has loaded, so what it lists says nothing about
-        // which model files exist: for the one the backend runs itself, registered is installed.
-        let installed = match self.providers.get(provider) {
-            Ok(_) if provider == "llama-cpp" => None,
-            Ok(provider) => provider.list_local_models().await.ok().map(|models| models.iter().any(|m| m.name == name)),
-            Err(_) => None,
-        };
-
-        let known = match installed {
-            Some(installed) => installed,
-            None => services.model_store.is_registered(provider, name).await?,
-        };
-        if known {
-            Ok(())
-        } else {
-            Err(ErrorService::new(StatusCode::BAD_REQUEST, format!("model '{name}' isn't installed")))
-        }
-    }
-
     async fn build_services(&self, db: &DbConfig) -> Result<AppServices, BootstrapError> {
         let config = self.config.read().await.clone();
         bootstrap(

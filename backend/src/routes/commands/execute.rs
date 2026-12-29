@@ -20,6 +20,7 @@ pub(crate) struct ExecuteCommand {
         (status = 200, description = "Transient command result", body = CommandResult),
         (status = 400, description = "Invalid command arguments", body = crate::services::error::ErrorBody),
         (status = 404, description = "Chat or command unavailable", body = crate::services::error::ErrorBody),
+        (status = 409, description = "No current turn to stop or profile belongs to another model", body = crate::services::error::ErrorBody),
     ),
 )]
 pub async fn execute_command(
