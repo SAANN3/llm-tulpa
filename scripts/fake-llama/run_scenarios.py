@@ -323,42 +323,16 @@ def stop_during_manual_compaction():
 
 
 @scenario
-def commands_are_explicit_and_stop_keeps_the_queue():
+def only_compact_is_builtin():
     settings()
     chat = new_chat("commands")
-    endpoint = "/api/commands/execute"
-
-    def command(line):
-        return ok(endpoint, {"chat_id": chat, "input": {"type": "line", "line": line}})
-
     catalog = ok("/api/commands")
-    help_rows = command("/help")["rows"]
-    eq([row[0].split()[0] for row in help_rows], ["/" + c["name"] for c in catalog], "user catalog")
-    eq(command("/jobs")["rows"], [], "no jobs in a new chat")
-    eq(command("/queue")["rows"], [], "no waiting prompts")
-    context = ok(f"/api/chats/context?chat_id={chat}")
-    eq(command("/context")["rows"][0][:3], [str(context[k]) for k in ("used", "context_length", "fold_at")], "context usage")
-    model = command("/model")
-    selected = [option for option in model["options"] if option["selected"]]
-    eq([option["arguments"]["profile_id"] for option in selected], [PROFILE], "current profile")
-    invalid = {"type": "named", "name": "model", "arguments": {"name": "missing-%d.gguf" % time.time_ns()}}
-    eq(api(endpoint, {"chat_id": chat, "input": invalid})[0], 400, "unknown model")
-    eq(command("/model"), model, "invalid switch leaves the binding intact")
+    eq([c["name"] for c in catalog if "." not in c["name"]], ["compact"], "built-in commands")
+    for name in ("help", "context", "model", "queue", "jobs", "stop"):
+        request = {"chat_id": chat, "input": {"type": "line", "line": "/" + name}}
+        eq(api("/api/commands/execute", request)[0], 404, name)
     eq(messages(chat), [], "commands do not enter history")
     eq(calls("main"), [], "commands do not start a turn")
-
-    script({"text": "aborted", "delay": 20}, {"text": "second reply"}, {"text": "third reply"})
-    ok("/api/agent/turn", {"chat_id": chat, "prompt": "/stop"})
-    wait_for(lambda: len(calls("main")) == 1, what="a literal slash message")
-    for prompt in ("second", "third"):
-        assert ok("/api/agent/turn", {"chat_id": chat, "prompt": prompt})["queued"]
-    eq([row[1] for row in command("/queue")["rows"]], [m["prompt"] for m in state(chat)["queued"]], "same queue as the chat")
-    command("/stop")
-    wait_for(lambda: len(calls("main")) == 3, what="queued turns after stop")
-    wait_idle(chat)
-    eq([m["content"] for m in messages(chat) if m["role"] == "user"], ["/stop", "second", "third"], "FIFO")
-    eq(roles(chat), ["user", "user", "assistant", "user", "assistant"], "no command result stored")
-    eq(api(endpoint, {"chat_id": chat, "input": {"type": "line", "line": "/stop"}})[0], 409, "idle stop")
 
 
 @scenario
@@ -2009,8 +1983,9 @@ def plugin_commands_are_scoped_and_can_call_another_plugin():
         eq(command(chat, '/post.forward "Ada Lovelace"')[1], {"type": "text", "text": "Welcome, Ada Lovelace!"}, "Python calls Rust")
         eq(command(chat, "/post.forward")[0], 400, "required argument")
         assert command(chat, "/post.cycle")[0] >= 400, "recursive call rejected"
-        call = {"action": "execute", "chat_id": chat, "name": "queue", "arguments": {}}
-        eq(ok(path, call)["type"], "table", "host calls builtin")
+        call = {"action": "execute", "chat_id": chat, "name": "compact", "arguments": {}}
+        eq(ok(path, call)["type"], "text", "host calls builtin")
+        wait_idle(chat)
         eq(api(path, {**call, "chat_id": other})[0], 400, "host cannot target another user's chat")
         eq(messages(chat), [], "commands never enter history")
         eq(calls("main"), [], "commands never start a model turn")

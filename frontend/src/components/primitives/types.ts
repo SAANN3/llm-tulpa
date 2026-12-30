@@ -53,6 +53,7 @@ export interface InputProps {
 }
 
 export interface TextFieldProps {
+  readOnly?: boolean
   text: string
   onChanged: (text: string) => void
   placeholder?: string

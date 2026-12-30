@@ -1,0 +1,132 @@
+@use 'tokens' as *;
+
+.commands {
+  margin-top: $space-2;
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+
+  .dos-frame__title {
+    left: $space-3;
+    transform: translateY(-50%);
+    max-width: calc(100% - 150px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    letter-spacing: normal;
+    text-transform: none;
+  }
+
+  .frame__body {
+    padding: $space-4 $space-3 $space-2;
+    overflow: visible;
+  }
+
+  .frame__hints {
+    margin-inline: $space-3;
+    padding-block: $space-1;
+    column-gap: $space-3;
+  }
+
+  table {
+    width: 100%;
+    border-spacing: 0;
+    text-align: left;
+  }
+
+  th, td {
+    border-bottom: $line-border solid var(--color-border);
+    padding: $space-1 $space-2;
+    min-width: 7em;
+    vertical-align: top;
+    white-space: pre-wrap;
+  }
+
+  thead {
+    position: sticky;
+    top: 0;
+    background: var(--color-surface-strong);
+    color: var(--color-tertiary);
+  }
+
+  tr.is-current {
+    background: var(--color-primary);
+    color: var(--color-secondary);
+  }
+}
+
+.commands__counter {
+  position: absolute;
+  top: 0;
+  right: 50px;
+  transform: translateY(-50%);
+  background: var(--color-secondary);
+  padding-inline: $space-2;
+  font-size: 12px;
+}
+
+.commands__scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+  max-height: min(31dvh, 260px);
+}
+
+.commands__text {
+  white-space: pre-wrap;
+}
+
+.commands__error {
+  color: var(--color-danger);
+}
+
+.commands button.commands__item {
+  display: block;
+  width: 100%;
+  height: auto;
+  padding: 6px $space-2;
+  border: none;
+  box-shadow: none;
+  text-align: left;
+  white-space: normal;
+  font-size: inherit;
+
+  &.commands__entry {
+    display: grid;
+    grid-template-columns: minmax(0, 42%) 1fr;
+    align-items: baseline;
+    gap: 2px $space-3;
+  }
+
+  &:hover .commands__argument,
+  &[data-variant="primary"] .commands__argument {
+    color: inherit;
+    opacity: 0.8;
+  }
+}
+
+.commands__argument {
+  color: var(--color-tertiary);
+}
+
+.commands__description {
+  opacity: 0.8;
+}
+
+@media (max-width: 1080px) {
+  .commands button.commands__item.commands__entry {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: $mobile-max) {
+  .commands .frame__body {
+    padding-inline: $space-1;
+  }
+
+  .commands button.commands__item {
+    min-height: 40px;
+  }
+
+  .commands .frame__hints {
+    display: none;
+  }
+}

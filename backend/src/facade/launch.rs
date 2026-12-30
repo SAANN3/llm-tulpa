@@ -11,7 +11,7 @@ use utoipa::ToSchema;
 use crate::services::{
     model_folder::ModelFolder,
     error::ErrorService,
-    launch_store::{LaunchProfile, LaunchStore},
+    launch_store::LaunchStore,
     llama_runtime::LlamaRuntime,
     llm::{CallParams, ChatMessage, LaunchRequest, LlmProviders, ThinkChoice},
     model_store::{ModelRef, ModelStore, ModelStoreErrors},
@@ -66,14 +66,6 @@ impl LaunchFacade {
         // Said in the other user's "in use by ..." message, so a missing user is no reason to fail.
         let holder = self.users.get(user_id).await.ok().flatten().map(|u| u.username).unwrap_or_else(|| format!("user {user_id}"));
         Ok(Some(LaunchRequest { model_file: dir.join(&model.name), model_root: dir.clone(), profile, holder }))
-    }
-
-    pub async fn registered_models(&self) -> Result<(Vec<ModelRef>, Vec<LaunchProfile>), ErrorService> {
-        let mut models = Vec::new();
-        for provider in self.models.providers().await? {
-            models.extend(self.models.list(&provider).await?);
-        }
-        Ok((models, self.launch.list(None).await?))
     }
 
     /// Refuses a model that isn't really there, before it gets registered and bound to a chat or

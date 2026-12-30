@@ -45,6 +45,6 @@ impl CommandService {
             CommandInput::Named { arguments, .. } => arguments,
         };
         definition.validate_arguments(&mut arguments).map_err(bad)?;
-        command.execute(&CommandContext::new(&chat, self), arguments).await
+        command.execute(&CommandContext { chat: &chat }, arguments).await
     }
 }

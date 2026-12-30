@@ -9,7 +9,7 @@ use utoipa::ToSchema;
 
 use crate::{
     literal::Literal,
-    services::{chat_store::Chat, commands::CommandService, error::ErrorService},
+    services::{chat_store::Chat, error::ErrorService},
     tools::base::PropertyInfo,
 };
 
@@ -54,28 +54,8 @@ pub enum CommandResult {
     Select { title: String, options: Vec<CommandOption> },
 }
 
-impl CommandResult {
-    pub fn table<const N: usize>(columns: [&str; N], rows: impl IntoIterator<Item = [String; N]>) -> Self {
-        Self::Table {
-            columns: columns.into_iter().map(String::from).collect(),
-            rows: rows.into_iter().map(Vec::from).collect(),
-        }
-    }
-}
-
 pub struct CommandContext<'a> {
     pub chat: &'a Chat,
-    commands: &'a CommandService,
-}
-
-impl<'a> CommandContext<'a> {
-    pub(crate) fn new(chat: &'a Chat, commands: &'a CommandService) -> Self {
-        Self { chat, commands }
-    }
-
-    pub async fn catalog(&self) -> Vec<CommandDefinition> {
-        self.commands.catalog(self.chat.user_id).await
-    }
 }
 
 #[async_trait]

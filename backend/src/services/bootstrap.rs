@@ -333,7 +333,7 @@ pub async fn bootstrap(
         Arc::new(McpBuilder::new()),
     ];
     let agent_access = Arc::new(AgentAccess { agent: plugin_agent.clone(), chat_store: chat_store.clone() });
-    let commands = Arc::new(CommandService::new(crate::commands::builtin::collect(&agent, &chat_store, &job_store, &launches)));
+    let commands = Arc::new(CommandService::new(crate::commands::builtin::collect(&agent)));
     let plugin_host = PluginHost { commands: Arc::downgrade(&commands), attended: Arc::downgrade(&agent), db: db.clone(), agent: plugin_agent, chat_store: chat_store.clone(), plugins_dir: plugins_dir.clone(), tools: tools.clone(), events: plugin_events.clone() };
     plugin_registry
         .register_many(plugin_builders, &plugin_host)

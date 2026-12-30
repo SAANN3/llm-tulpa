@@ -4,6 +4,8 @@ import {getHttpsAddress} from '../api/tls/https-address.ts'
 import type {ThinkChoice} from '../api/agent/types'
 import {uploadFile} from '../api/files/upload'
 import {formatBytes} from '../utils/format-bytes.ts'
+import {ChatCommands} from './chat-commands'
+import {useChatCommands} from '../hooks/use-chat-commands'
 import {useComposerDraft} from '../hooks/use-composer-draft.ts'
 import {debugLog} from '../utils/debug.ts'
 import {getThinkingCapability, type ThinkingModel} from '../api/llm/thinking-capability.ts'
@@ -125,6 +127,10 @@ export const UserInput = ({
     const uploadCount = useRef(0)
     const [draggingOver, setDraggingOver] = useState(false)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
+    const commands = useChatCommands(editing ? undefined : chatId, value, text => {
+        setValue(text)
+        if (text) textareaRef.current?.focus()
+    })
     const fileInputRef = useRef<HTMLInputElement>(null)
     const dragDepthRef = useRef(0)
     // Guards against a second send while the first is still in flight: the field is only cleared
@@ -248,7 +254,7 @@ export const UserInput = ({
     }
 
     // Shown only while there is nothing in the box and nothing is being said or edited
-    const suggestionShown = suggestion && value.length === 0 && !editing && voice.state === 'idle' ? suggestion : null
+    const suggestionShown = suggestion && value.length === 0 && !editing && !commands.busy && !commands.response && voice.state === 'idle' ? suggestion : null
     const takeSuggestion = () => {
         if (!suggestionShown) return
         setValue(suggestionShown)
@@ -258,11 +264,16 @@ export const UserInput = ({
     const canSend = (value.trim().length > 0 || images.length > 0 || fileIds.length > 0) && !uploading
 
     const send = async () => {
-        if (blocked || !canSend || sendingRef.current) return
+        if (blocked || commands.busy || !canSend || sendingRef.current) return
+        if (commands.active) {
+            textareaRef.current?.focus()
+            commands.submit(images.length > 0 || fileIds.length > 0)
+            return
+        }
         sendingRef.current = true
         const thinkChoice: ThinkChoice = !think ? false : thinkMode ?? true
         try {
-            await onSended(value, thinkChoice, images, fileIds)
+            await onSended(commands.message, thinkChoice, images, fileIds)
         } catch {
             return  // the send failed: keep the draft so the user can retry
         } finally {
@@ -307,7 +318,7 @@ export const UserInput = ({
     }
 
     const inputIsDisabled = (inputDisabled ?? blocked) || voice.state !== 'idle'
-    const dropDisabled = inputIsDisabled || uploading
+    const dropDisabled = inputIsDisabled || uploading || commands.busy
     const isFileDrag = (e: DragEvent<HTMLDivElement>) => e.dataTransfer.types.includes('Files')
 
     const onDragEnter = (e: DragEvent<HTMLDivElement>) => {
@@ -344,6 +355,7 @@ export const UserInput = ({
     return (
         <>
         {voice.state !== 'idle' ? <VoiceStatus className={className} state={voice.state} levels={voice.levels} startedAt={voice.startedAt} onStop={voice.toggle}/> : null}
+        {voice.state === 'idle' && <ChatCommands commands={commands}/>}
         <Div
             onDragEnter={onDragEnter}
             onDragOver={onDragOver}
@@ -404,12 +416,20 @@ export const UserInput = ({
                 onChanged={setValue}
                 placeholder={suggestionShown ?? placeholder}
                 disabled={inputIsDisabled}
+                readOnly={commands.busy}
                 onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing) return
-                    if (e.key === 'Tab' && !e.shiftKey && suggestionShown) {
+                    if (e.nativeEvent.isComposing || e.shiftKey) {
+                        e.stopPropagation()
+                        return
+                    }
+                    const submit = e.key === 'Enter' && (!coarsePointer.matches || e.ctrlKey)
+                    if (commands.keyDown(e, submit)) {
+                        e.preventDefault()
+                        e.stopPropagation()
+                    } else if (e.key === 'Tab' && suggestionShown) {
                         e.preventDefault()
                         takeSuggestion()
-                    } else if (e.key === 'Enter' && !e.shiftKey && (!coarsePointer.matches || e.ctrlKey)) {
+                    } else if (submit) {
                         e.preventDefault()
                         send()
                     }
@@ -424,7 +444,7 @@ export const UserInput = ({
                     {voice.state === 'listening'
                         ? <Label variant="secondary" text="Listening… [Esc] Cancel"/>
                         : <>
-                            <Label variant="secondary" text={coarsePointer.matches ? '[Ctrl+Enter] Send' : '[Enter] Send'}/>
+                            <Label variant="secondary" text={`${coarsePointer.matches ? '[Ctrl+Enter]' : '[Enter]'} ${commands.active ? 'Run' : 'Send'}`}/>
                             {suggestionShown ? (
                                 // The second line says how to take the suggestion while there is one; a tap does it where there is no Tab
                                 <Div className="composer__suggest" onClick={takeSuggestion}>
@@ -440,8 +460,8 @@ export const UserInput = ({
                                    defaultLevel={defaultLevel} onDefaultLevel={chooseDefault}
                                    onTools={onTools} toolsCustom={toolsCustom} disabled={blocked}/>
                     ) : null}
-                    <MicrophoneButton state={voice.state} level={voice.level} unavailable={voiceHintNow != null} disabled={blocked} onClicked={onMicrophone}/>
-                    <Button className="composer__send" text="Send" onClicked={send} disabled={blocked || !canSend}/>
+                    <MicrophoneButton state={voice.state} level={voice.level} unavailable={voiceHintNow != null} disabled={blocked || commands.busy} onClicked={onMicrophone}/>
+                    <Button className="composer__send" text={commands.active ? 'Run' : 'Send'} onClicked={send} disabled={blocked || commands.busy || !canSend}/>
                 </Div>
             </Div>
             <VoiceHintPopup hint={voiceHint} isOwner={user?.role === 'owner'} httpsAddress={httpsAddress} onClose={() => setVoiceHint(null)}/>
