@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
-use tulpa_plugin::{NodeSpec, NodeContext, NodeResult, Block, CallContext, Failure, Host, HttpRequest, HttpResponse, Level, Param, Plugin, Row, Section, Tab, ToolSpec, Value, async_trait, json};
+use tulpa_plugin::{CommandArguments, CommandContext, CommandResult, CommandSpec, NodeSpec, NodeContext, NodeResult, Block, CallContext, Failure, Host, HttpRequest, HttpResponse, Level, Param, Plugin, Row, Section, Tab, ToolSpec, Value, async_trait, json};
 
 const DEFAULT_GREETING: &str = "Hello";
 
@@ -77,8 +77,19 @@ impl Plugin for Hello {
         }
     }
 
+    async fn execute_command(&self, name: &str, args: CommandArguments, ctx: CommandContext) -> Result<CommandResult, Failure> {
+        if name != "greet" { return Err(Failure::not_found("unknown command")); }
+        let who = args.get("name").and_then(Value::as_str).ok_or_else(|| Failure::bad_args("expected a name"))?;
+        let text = format!("{}, {who}!", self.greeting());
+        Ok(CommandResult::Text { text: if self.is_loud(ctx.user_id) { text.to_uppercase() } else { text } })
+    }
+
     async fn enable(&self) -> Result<(), Failure> {
         if let Some(host) = self.host.get() {
+            host.replace_global_commands(&[CommandSpec {
+                name: "greet".into(), description: "Greet someone".into(),
+                parameters: vec![Param::string("name", "Who to greet")],
+            }]).await?;
             host.log(Level::Info, "switched on").await;
         }
         Ok(())

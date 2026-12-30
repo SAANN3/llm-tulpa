@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .commands import CommandContext, CommandResult
 from .blueprint import NodeSpec, NodeContext, NodeResult
 
 import asyncio
@@ -78,6 +79,10 @@ class Plugin:
                 return await function(self, **arguments)
             return await asyncio.to_thread(function, self, **arguments)
         raise NotFound(f"no such tool: {tool}")
+
+    async def execute_command(self, name: str, arguments: dict[str, Any], ctx: CommandContext) -> CommandResult:
+        """Handle a local command registered through the host."""
+        raise NotFound("unknown command")
 
     def blueprint_nodes(self) -> list[NodeSpec]:
         return []

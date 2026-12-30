@@ -375,3 +375,45 @@ rollback of side effects. A timeout/disconnect fails the node; timeout does not 
 side effects stopped. Use background-job facilities for work that should outlive a bounded call.
 Disabling/unloading removes nodes from the catalog; a process being restarted has no available
 nodes until it runs again. Queued workflows retain their exact identity and fail if it is unavailable.
+
+## Chat commands
+
+Protocol 1 plugins can publish user commands from `enable` and replace them at runtime.
+The host adds the manifest subname, so local `greet` from `example/hello` becomes
+`/hello.greet`. Use lowercase ASCII letters, digits, underscores and hyphens for the local name.
+
+| Plugin → host | Parameters | Result |
+|---|---|---|
+| `commands.replace_global` | `{commands}` | null |
+| `commands.replace_user` | `{user_id, commands}` | null |
+| `commands.list` | `{}` | Owner's catalog, as in GET /api/commands |
+| `commands.execute` | `{chat_id, input}` | Command result |
+
+Each registration is `{name, description, parameters}`. Parameters use the same schema as
+tool parameters, in positional order, required before optional. Catalog names include the
+prefix and catalog parameters use the HTTP `property_type` discriminator. Each replacement
+is atomic within one scope. An empty array clears it. A global name conflicts with any
+personal registration of that name. Two different users can have the same personal name.
+Disable removes all registrations. Process exit clears personal registrations. Republish
+from `enable` on restart. Deleting a user removes that user's registrations.
+
+The host calls `execute_command` with `{name, arguments, user_id, chat_id}`. The name is local,
+arguments are validated by the host, and IDs come from the authenticated chat. Reply within
+30 seconds with one of these shapes.
+
+```json
+{"type":"text","text":"Hello!"}
+{"type":"table","columns":["File"],"rows":[["README.md"]]}
+{"type":"select","title":"Choose","options":[{"label":"Ada","selected":false,"arguments":{"name":"Ada"}}]}
+```
+
+Every row must match the column count. Each option supplies valid arguments for the same
+command. Choosing one is a separate explicit invocation. Results stay outside the model
+context and chat history.
+
+For a host call, use `input` of `{"type":"named","name":"hello.greet","arguments":{"name":"Ada"}}`
+or `{"type":"line","line":"/hello.greet Ada"}`. As with `agent.post`, plugins can target only
+ordinary owner chats. The host rejects calls during event observation and concurrent entry
+into the same plugin's commands in the same chat, including recursive callbacks.
+Only forward intentional requests from trusted callers. Never dispatch model output or
+ordinary messages as command lines.

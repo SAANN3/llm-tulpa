@@ -122,8 +122,7 @@ impl PluginRegistry {
     async fn rollback_activation(plugin: &Arc<dyn Plugin>, env: &PluginEnv) {
         // Preserve the activation error; teardown is best effort, but published state must be revoked.
         let _ = plugin.on_disabled().await;
-        env.tools.end_instance().await;
-        env.events.end_instance().await;
+        env.end_instance().await;
     }
 
     fn prepare_settings(schema: &[PropertyInfo], settings: &mut Value) -> Result<(), PluginError> {
@@ -408,8 +407,7 @@ impl PluginRegistry {
             if let Err(e) = plugin.on_disabled().await {
                 tracing::warn!("plugin {plugin_name}/{plugin_subname}: {e}");
             }
-            entry.env.tools.end_instance().await;
-            entry.env.events.end_instance().await;
+            entry.env.end_instance().await;
         }
         entry.builder.shutdown().await;
         Ok(())
@@ -472,8 +470,7 @@ impl PluginRegistry {
         if was_enabled {
             if let Some(old_plugin) = &entry.plugin {
                 old_plugin.on_disabled().await?;
-                entry.env.tools.end_instance().await;
-            entry.env.events.end_instance().await;
+                entry.env.end_instance().await;
             }
             // Reflect reality immediately, before attempting the rebuild below: the old
             // instance is genuinely stopped and toolless right now, so a failure further
@@ -530,6 +527,9 @@ impl PluginRegistry {
         // Taken out of the map first, like `prompt_sections`: a plugin may do file work that the lock should not wait for
         let plugins: Vec<Arc<dyn Plugin>> = self.entries.read().await.values().filter_map(|entry| entry.plugin.clone()).collect();
         self.tools.user_deleted(user_id).await;
+        if let Some(commands) = self.host.get().and_then(|host| host.commands.upgrade()) {
+            commands.user_deleted(user_id).await;
+        }
         for plugin in plugins {
             plugin.on_user_deleted(user_id).await;
         }
@@ -620,8 +620,7 @@ impl PluginRegistry {
                 Self::publish(&entry.env, plugin).await?;
             } else {
                 plugin.on_disabled().await?;
-                entry.env.tools.end_instance().await;
-            entry.env.events.end_instance().await;
+                entry.env.end_instance().await;
             }
         }
 

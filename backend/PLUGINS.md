@@ -182,3 +182,13 @@ plugin/version. Input/output checking and graph traversal reuse the blueprint im
 Invocation waits for all bound inputs; a skipped required source skips the node without calling its handler.
 Stop waits for the bounded call, like an explicit Tool node. Timeouts and disconnects fail the node
 without retries; a timeout does not roll back effects in an external process.
+
+## Chat commands
+
+A bundled plugin publishes local `CommandDefinition` values via
+`env.commands.replace_global(definitions)` or `replace_user(user_id, definitions)` in
+`on_enabled` and whenever its catalog changes. Implement `Plugin::execute_command` to
+handle the local name, validated arguments, user and chat IDs. The shared command registry
+adds the subname prefix and owns scope collisions. Use `env.commands.catalog()` and
+`env.commands.execute(chat_id, input)` for explicit owner actions. Keep these out of model
+tools and event handlers. See [the command contract](../plugin-sdk/PROTOCOL.md#chat-commands).

@@ -3,7 +3,10 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::commands::{CommandDefinition, CommandInput};
 use crate::plugins::chat::PluginChats;
+use crate::plugins::commands::PluginCommands;
+use super::spec::ParamSpec;
 use crate::plugins::events::{EventControl, PluginEventKind};
 use crate::services::tools::ToolControl;
 use crate::services::error::ErrorService;
@@ -21,13 +24,42 @@ use super::rpc::{BAD_ARGS, INTERNAL, METHOD_NOT_FOUND, RpcError};
 pub struct HostServices {
     pub db: Option<Arc<PluginDb>>,
     pub agent: Option<Arc<PluginAgent>>,
+    pub commands: Mutex<Option<PluginCommands>>,
     pub chats: Mutex<Option<PluginChats>>,
     /// Set when the plugin is built. The process does not exist yet, so this stays empty until then.
     pub tools: Mutex<Option<ToolControl>>,
     pub events: Mutex<Option<EventControl>>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandSpec {
+    name: String,
+    description: String,
+    #[serde(default)]
+    parameters: Vec<ParamSpec>,
+}
+
+impl From<CommandSpec> for CommandDefinition {
+    fn from(spec: CommandSpec) -> Self {
+        Self::new(&spec.name, &spec.description, spec.parameters.iter().map(ParamSpec::property_info).collect())
+    }
+}
+
 impl HostServices {
+    pub(super) async fn end_process(&self) {
+        let tools = self.tools.lock().unwrap().clone();
+        let events = self.events.lock().unwrap().clone();
+        let commands = self.commands.lock().unwrap().clone();
+        if let Some(tools) = tools { tools.end_process().await; }
+        if let Some(events) = events { events.end_process().await; }
+        if let Some(commands) = commands { commands.end_process().await; }
+    }
+
+    fn commands(&self) -> Result<PluginCommands, RpcError> {
+        self.commands.lock().unwrap().clone().ok_or_else(|| RpcError::new(BAD_ARGS, "command access is unavailable"))
+    }
+
     fn chats(&self) -> Result<PluginChats, RpcError> {
         self.chats.lock().unwrap().clone().ok_or_else(|| RpcError::new(BAD_ARGS, "chat access is unavailable"))
     }
@@ -41,6 +73,28 @@ impl HostServices {
             RpcError::new(code, e.message.unwrap_or_else(|| "chat operation failed".into()))
         };
         match method {
+            "commands.replace_global" | "commands.replace_user" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Batch { commands: Vec<CommandSpec>, user_id: Option<i64> }
+                let batch: Batch = serde_json::from_value(params).map_err(bad)?;
+                let commands = self.commands()?;
+                let definitions = batch.commands.into_iter().map(CommandDefinition::from).collect();
+                match (method, batch.user_id) {
+                    ("commands.replace_global", None) => commands.replace_global(definitions).await,
+                    ("commands.replace_user", Some(id)) => commands.replace_user(id, definitions).await,
+                    _ => return Err(RpcError::new(BAD_ARGS, "user_id is required only for commands.replace_user")),
+                }.map_err(|e| RpcError::new(BAD_ARGS, e.to_string()))?;
+                Ok(Value::Null)
+            }
+            "commands.list" => Ok(json!(self.commands()?.catalog().await.map_err(chat_error)?)),
+            "commands.execute" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Execute { chat_id: i64, input: CommandInput }
+                let body: Execute = serde_json::from_value(params).map_err(bad)?;
+                Ok(json!(self.commands()?.execute(body.chat_id, body.input).await.map_err(chat_error)?))
+            }
             "agent.create_chat" => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]

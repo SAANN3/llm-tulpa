@@ -131,3 +131,33 @@ Blueprint `NodeContext.execution_id` distinguishes invocations within a run; `it
 `NodeIteration(node_id, index)` entries from outermost to innermost repeat scope: loop iterations
 or Merge deliveries. Merge indices count deliveries across this run. An empty path means the node
 is outside a repeat scope. The same node can execute several times within one run.
+
+## User commands
+
+Publish commands from `enable` using the host saved during `configure`. Each call replaces
+the complete list for its scope. Use `replace_user_commands(user_id, specs)` for a personal
+list. The host validates arguments before dispatching to the plugin.
+
+```python
+from tulpa_plugin import CommandSpec, Param, Plugin, NotFound
+
+class Echo(Plugin):
+    async def configure(self, settings, host):
+        self.host = host
+
+    async def enable(self):
+        await self.host.replace_global_commands([
+            CommandSpec("say", "Display text", [Param("text", "string", "What to display")])
+        ])
+
+    async def execute_command(self, name, arguments, ctx):
+        if name != "say":
+            raise NotFound("unknown command")
+        return {"type": "text", "text": arguments["text"]}
+```
+
+With subname `echo`, invoke `/echo.say hello world`. A final string consumes unquoted
+remaining words. Quote an earlier multiword string. For an explicit integration action
+use `await host.list_commands()` and `await host.execute_command(chat_id, "echo.say", {"text": "Hi"})`.
+These host calls have owner privileges. Keep untrusted text in named arguments.
+See [the wire contract](PROTOCOL.md#chat-commands) and the two hello-world examples.

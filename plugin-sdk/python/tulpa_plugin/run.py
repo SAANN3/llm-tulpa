@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .commands import CommandContext
 from .connection import Connection, ProtocolError, internal_error
 from .failure import Failure, NotFound
 from .host import Host
@@ -50,6 +51,9 @@ async def _dispatch(plugin: Plugin, host: Host, method: str, params: dict[str, A
     if method == "configure":
         await plugin.configure(params.get("settings") or {}, host)
         return None
+    if method == "execute_command":
+        ctx = CommandContext(user_id(), params["chat_id"], host)
+        return await plugin.execute_command(params["name"], params["arguments"], ctx)
     if method == "blueprint_nodes":
         return [spec.to_json() for spec in plugin.blueprint_nodes()]
     if method == "execute_blueprint_node":

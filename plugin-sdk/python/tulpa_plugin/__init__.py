@@ -17,6 +17,7 @@ the log the backend shows.
 
 To ship a plugin, put this folder (`tulpa_plugin/`) next to its `main.py`: `python3 vendor.py <the plugin's folder>` does it."""
 
+from .commands import CommandContext, CommandOption, CommandResult, CommandSelect, CommandSpec, CommandTable, CommandText, ListedCommand
 from .blueprint import NodeSpec, NodeContext, NodeIteration, NodeResult
 from .failure import BadArgs, Failure, NotFound
 from .host import Host
@@ -27,6 +28,7 @@ from .tab import Block, Row, Section, Tab
 from .types import CallContext, HttpRequest, HttpResponse, UploadedFile
 
 __all__ = [
+    "CommandContext", "CommandOption", "CommandResult", "CommandSelect", "CommandSpec", "CommandTable", "CommandText", "ListedCommand",
     "NodeSpec", "NodeContext", "NodeIteration", "NodeResult",
     "Array", "Enum", "EnumOption", "Object", "BadArgs", "Block", "CallContext", "DELETE", "Failure", "Host", "HttpRequest", "HttpResponse", "NotFound", "PROTOCOL", "Param",
     "Plugin", "READ", "Row", "Section", "Tab", "ToolSpec", "UploadedFile", "WRITE", "access_folder", "access_path_arg", "run", "tool",

@@ -115,6 +115,10 @@ impl Supervisor {
         *self.services.tools.lock().unwrap() = Some(tools);
     }
 
+    pub fn bind_commands(&self, commands: crate::plugins::commands::PluginCommands) {
+        *self.services.commands.lock().unwrap() = Some(commands);
+    }
+
     pub fn bind_chats(&self, chats: crate::plugins::chat::PluginChats) {
         *self.services.chats.lock().unwrap() = Some(chats);
     }
@@ -243,14 +247,7 @@ impl Supervisor {
         if let Some(process) = process {
             process.shutdown().await;
         }
-        let tools = self.services.tools.lock().unwrap().clone();
-        let events = self.services.events.lock().unwrap().clone();
-        if let Some(tools) = tools {
-            tools.end_process().await;
-        }
-        if let Some(events) = events {
-            events.end_process().await;
-        }
+        self.services.end_process().await;
     }
 
     /// Starts a process again after a crash, hands it the settings and the switch, and makes it the current one. `None` when the
@@ -316,14 +313,7 @@ impl Supervisor {
         loop {
             let Some(process) = self.process() else { return };
             let how = process.wait_exit().await;
-            let tools = self.services.tools.lock().unwrap().clone();
-            let events = self.services.events.lock().unwrap().clone();
-            if let Some(tools) = tools {
-                tools.end_process().await;
-            }
-            if let Some(events) = events {
-                events.end_process().await;
-            }
+            self.services.end_process().await;
             if self.run_id.load(Ordering::Relaxed) != id {
                 return;
             }

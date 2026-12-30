@@ -10,6 +10,7 @@ use crate::services::error::ErrorService;
 use crate::services::tools::ToolServiceError;
 use crate::tools::base::{PropertyInfo, Tool};
 
+use crate::commands::{Arguments, CommandResult};
 use super::env::PluginEnv;
 use super::blueprint::{NodeContext, NodeDefinition, NodeResult};
 use crate::facade::blueprint::definition::Literal;
@@ -28,6 +29,10 @@ use super::tab::{TabFile, TabInfo, TabLayout};
 /// subplugin.
 #[async_trait]
 pub trait Plugin: Send + Sync {
+    async fn execute_command(&self, _name: &str, _arguments: Arguments, _user_id: i64, _chat_id: i64) -> Result<CommandResult, PluginError> {
+        Err(PluginError::NotFound("unknown command".into()))
+    }
+
     fn plugin_name(&self) -> &str;
     fn plugin_subname(&self) -> &str;
 

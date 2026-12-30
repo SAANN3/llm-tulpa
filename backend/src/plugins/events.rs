@@ -160,7 +160,11 @@ impl EventControl {
     }
 
     pub(super) fn check_active(&self) -> Result<(), PluginError> {
-        self.plugin.read().unwrap().as_ref().and_then(Weak::upgrade).map(|_| ()).ok_or_else(inactive)
+        self.active_plugin().map(|_| ())
+    }
+
+    pub(super) fn active_plugin(&self) -> Result<Arc<dyn Plugin>, PluginError> {
+        self.plugin.read().unwrap().as_ref().and_then(Weak::upgrade).ok_or_else(inactive)
     }
 
     /// Observers are awaited during message storage. A post from the same plugin

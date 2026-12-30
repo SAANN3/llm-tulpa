@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Added
+- Plugins can register global and per-user chat commands with typed arguments and invoke built-in or other plugin commands in owner chats.
 - The authenticated command API lists available commands and accepts a slash command or typed named arguments. Built-ins include `/help`, `/context`, `/model`, `/queue`, `/jobs` and `/stop`. Results stay out of chat history.
 - `/compact` queues a summary of earlier turns while keeping the latest turn intact. Schema version 37.
 - Plugins can create and search owner chats, queue a message, start a turn or add a user or assistant message to history. The queue and chat show which plugin posted it. Schema version 36.

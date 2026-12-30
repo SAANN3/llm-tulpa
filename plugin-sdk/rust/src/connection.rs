@@ -118,6 +118,19 @@ async fn answer(conn: Arc<Connection>, plugin: Arc<dyn Plugin>, message: Value) 
 
 async fn dispatch(conn: &Arc<Connection>, plugin: &Arc<dyn Plugin>, method: &str, params: Value) -> Result<Value, (i64, String)> {
     match method {
+        "execute_command" => {
+            let ctx = crate::CommandContext {
+                user_id: params["user_id"].as_i64().ok_or((INVALID_PARAMS, "user_id is missing".into()))?,
+                chat_id: params["chat_id"].as_i64().ok_or((INVALID_PARAMS, "chat_id is missing".into()))?,
+                host: Host { conn: conn.clone() },
+            };
+            let name = params["name"].as_str().ok_or((INVALID_PARAMS, "name is missing".into()))?.to_owned();
+            let arguments = serde_json::from_value(params["arguments"].clone()).map_err(|e| (INVALID_PARAMS, format!("invalid arguments: {e}")))?;
+            let plugin = plugin.clone();
+            let result = tokio::spawn(async move { plugin.execute_command(&name, arguments, ctx).await }).await
+                .map_err(|_| (INTERNAL, "the command panicked".into()))?;
+            serde_json::to_value(failed(result)?).map_err(|e| (INTERNAL, e.to_string()))
+        }
         "blueprint_nodes" => serde_json::to_value(plugin.blueprint_nodes()).map_err(|e| (INTERNAL, e.to_string())),
         "execute_blueprint_node" => {
             let ctx = &params["ctx"];

@@ -71,3 +71,10 @@ Blueprint `NodeContext.execution_id` distinguishes invocations within a run; `it
 `NodeIteration(node_id, index)` entries from outermost to innermost repeat scope: loop iterations
 or Merge deliveries. Merge indices count deliveries across this run. An empty path means the node
 is outside a repeat scope. The same node can execute several times within one run.
+
+## Chat commands
+
+Register `CommandSpec` values through `Host.replace_global_commands` or
+`Host.replace_user_commands` in the enable hook. Implement `Plugin.execute_command` to
+return a `CommandResult`. Use `Host.list_commands` and `Host.execute_command` for explicit
+owner actions. See [the protocol](PROTOCOL.md#chat-commands) for scope and result formats.

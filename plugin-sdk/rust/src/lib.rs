@@ -27,6 +27,7 @@
 mod connection;
 mod blueprint;
 pub use blueprint::{NodeSpec, NodeContext, NodeIteration, NodeResult};
+mod commands;
 mod http;
 mod spec;
 mod stdio;
@@ -34,6 +35,7 @@ mod tab;
 
 pub use async_trait::async_trait;
 pub use serde_json::{Value, json};
+pub use commands::{CommandArguments, CommandContext, CommandOption, CommandResult, CommandSpec, ListedCommand};
 pub use http::{HttpRequest, HttpResponse};
 pub use spec::{Bucket, EnumOption, Param, ParamType, ToolSpec};
 pub use tab::{Block, Row, Section, Tab};
@@ -173,7 +175,14 @@ pub trait Plugin: Send + Sync + 'static {
     }
 
     /// Runs one tool. `tool` is one of the names `tools` listed and `args` the arguments the model gave.
-    async fn call_tool(&self, tool: &str, args: Value, ctx: CallContext) -> Result<Value, Failure>;
+    async fn call_tool(&self, _tool: &str, _args: Value, _ctx: CallContext) -> Result<Value, Failure> {
+        Err(Failure::not_found("unknown tool"))
+    }
+
+    /// The local name has no plugin prefix. Arguments have passed the registered schema.
+    async fn execute_command(&self, _name: &str, _arguments: CommandArguments, _ctx: CommandContext) -> Result<CommandResult, Failure> {
+        Err(Failure::not_found("unknown command"))
+    }
 
     /// The plugin was switched on: start the background work it does, if any. This is where a plugin calls
     /// `Host::subscribe`; the subscription ends with the process.

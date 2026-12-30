@@ -6,7 +6,7 @@ from typing import Annotated
 # there). In a checkout of llm-tulpa the SDK is two folders up, and is found there when no copy is next to this file.
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent / "python"))
 
-from tulpa_plugin import NodeSpec, NodeContext, NodeResult, Param, Block, CallContext, HttpRequest, HttpResponse, Host, NotFound, BadArgs, Plugin, Row, Section, Tab, run, tool  # noqa: E402
+from tulpa_plugin import CommandSpec, CommandContext, CommandResult, NodeSpec, NodeContext, NodeResult, Param, Block, CallContext, HttpRequest, HttpResponse, Host, NotFound, BadArgs, Plugin, Row, Section, Tab, run, tool  # noqa: E402
 
 DEFAULT_GREETING = "Hello"
 
@@ -43,7 +43,14 @@ class Hello(Plugin):
 
     async def enable(self) -> None:
         if self.host:
+            await self.host.replace_global_commands([CommandSpec("greet", "Greet someone", [Param("name", "string", "Who to greet")])])
             await self.host.log("switched on")
+
+    async def execute_command(self, name: str, arguments: dict, ctx: CommandContext) -> CommandResult:
+        if name != "greet":
+            raise NotFound("unknown command")
+        text = f"{self.greeting}, {arguments['name']}!"
+        return {"type": "text", "text": text.upper() if ctx.user_id in self.loud else text}
 
     # The same text every turn while nothing it describes changes, so the model server keeps its cache of the chat
     async def prompt_section(self, user_id: int, tools: bool) -> str | None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
+from .commands import CommandResult, CommandSpec, ListedCommand
 from .connection import Connection, ProtocolError
 
 LEVELS = ("error", "warn", "info", "debug")
@@ -33,6 +34,19 @@ class Host:
         """The folder the plugin's own files (its code, its manifest) are in"""
         path = self._connection.info.get("plugin_dir")
         return Path(path) if path else None
+
+    async def replace_global_commands(self, commands: Sequence[CommandSpec]) -> None:
+        await self._connection.call("commands.replace_global", {"commands": [c.to_json() for c in commands]})
+
+    async def replace_user_commands(self, user_id: int, commands: Sequence[CommandSpec]) -> None:
+        await self._connection.call("commands.replace_user", {"user_id": user_id, "commands": [c.to_json() for c in commands]})
+
+    async def list_commands(self) -> list[ListedCommand]:
+        return await self._connection.call("commands.list", {})
+
+    async def execute_command(self, chat_id: int, name: str, arguments: dict[str, Any]) -> CommandResult:
+        data = {"type": "named", "name": name, "arguments": arguments}
+        return await self._connection.call("commands.execute", {"chat_id": chat_id, "input": data})
 
     async def subscribe(self, kind: str) -> None:
         """Ask to be told about one kind of event. Call it from `enable`: a subscription ends when the plugin is switched off

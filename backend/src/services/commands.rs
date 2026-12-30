@@ -3,10 +3,11 @@ use axum::http::StatusCode;
 use super::{
     chat_store::{ChatStore, ChatStoreErrors},
     error::ErrorService,
-    registry::{Registrable, Registry},
+    registry::{Registrable, Registry, RegistryControl},
 };
 use crate::commands::{Command, CommandContext, CommandDefinition, CommandInput, CommandResult};
 
+pub type CommandControl = RegistryControl<dyn Command>;
 pub type CommandService = Registry<dyn Command>;
 
 impl Registrable for dyn Command {

@@ -1791,10 +1791,12 @@ def an_external_plugin_that_is_killed_comes_back_with_its_settings_and_its_tool_
     first = hello_process()
     eq(first["process"]["state"], "running", "it runs")
     os.kill(first["process"]["pid"], 9)
-    wait_for(lambda: hello_process()["process"]["state"] == "running" and hello_process()["process"]["restarts"] == 1, limit=20, what="the plugin to be started again")
+    wait_for(lambda: hello_process()["process"]["state"] == "running" and hello_process()["process"]["restarts"] == first["process"]["restarts"] + 1, limit=20, what="the plugin to be started again")
     again = hello_process()
     assert again["process"]["pid"] != first["process"]["pid"], "a new process"
     eq(again["state"], "ok", "it is not marked failing")
+    body = {"chat_id": new_chat("command after restart"), "input": {"type": "line", "line": "/hello.greet Ada"}}
+    eq(ok("/api/commands/execute", body)["text"], "Back, Ada!", "command after restart")
     has(greet("external-after-kill", "Ada"), "Back, Ada!", "the greeting from the settings, which the new process was told")
     eq([p["enabled"] for p in ok("/api/plugins") if p["plugin_subname"] == "hello"], [True], "still switched on")
     hello_on("Hello")
@@ -1908,7 +1910,7 @@ kind = "source"
 sdk = "python"
 run = "python3 {plugin_dir}/main.py"
 ''')
-        archive.writestr("main.py", '''from tulpa_plugin import Plugin, HttpResponse, run
+        archive.writestr("main.py", '''from tulpa_plugin import CommandSpec, Param, Plugin, HttpResponse, run
 from tulpa_plugin.connection import ProtocolError
 
 class Posting(Plugin):
@@ -1919,6 +1921,17 @@ class Posting(Plugin):
     async def enable(self):
         for kind in ("message_stored", "run_finished"):
             await self.host.subscribe(kind)
+
+    async def execute_command(self, name, arguments, ctx):
+        if name == "forward":
+            return await ctx.host.execute_command(ctx.chat_id, "hello.greet", arguments)
+        if name == "pick":
+            return {"type": "select", "title": "Choose", "options": [{"label": "Again", "arguments": {}}]}
+        if name == "bad":
+            return {"type": "table", "columns": ["one"], "rows": [["a", "b"]]}
+        if name == "cycle":
+            return await ctx.host.execute_command(ctx.chat_id, "post.cycle", {})
+        return {"type": "text", "text": str(ctx.user_id)}
 
     async def on_event(self, event):
         if event.get("queue_id") is None:
@@ -1936,6 +1949,18 @@ class Posting(Plugin):
         try:
             body = request.json()
             action = body.pop("action", "post")
+            if action == "commands":
+                return HttpResponse.json_body(200, await self.host.list_commands())
+            if action == "publish":
+                specs = [CommandSpec(name, "A test command", [Param("name", "string", "Who")] if name == "forward" else [])
+                         for name in body["names"]]
+                if "user_id" in body:
+                    await self.host.replace_user_commands(body["user_id"], specs)
+                else:
+                    await self.host.replace_global_commands(specs)
+                return HttpResponse.json_body(200, True)
+            if action == "execute":
+                return HttpResponse.json_body(200, await self.host.execute_command(**body))
             if action == "create":
                 return HttpResponse.json_body(200, await self.host.agent_create_chat(**body))
             if action == "list":
@@ -1950,8 +1975,68 @@ run(Posting())
 
 
 @scenario
-def plugin_posts_share_the_chat_queue():
+def plugin_commands_are_scoped_and_can_call_another_plugin():
+    hello_plugin()
+    hello_on("Welcome")
     settings()
+    key = {"plugin_name": "scenario", "plugin_subname": "post"}
+    path = "/api/plugins/scenario/post/messages"
+    task = install_staged(stage_plugin_file(posting_plugin()))
+    eq(task["state"], "done", str(task.get("error")))
+    bob = None
+    try:
+        ok("/api/plugins/enable", {**key, "enabled": True})
+        chat = new_chat("commands from plugins")
+        bob = ok("/api/users", {"username": "cmd-%d" % time.time_ns(), "password": "cmd-test-123"})
+        token = token_for(bob["id"], bob["username"], "user")
+        other = request(BACKEND, "/api/chats", {"name": "other", "launch_profile_id": PROFILE}, token=token)[1]["id"]
+        publish = {"action": "publish", "names": ["forward", "cycle"]}
+        private = {"action": "publish", "user_id": bob["id"], "names": ["private"]}
+        ok(path, publish)
+        ok(path, private)
+        for names in (["first", "private"], ["first", "first"], ["first", "other.name"]):
+            eq(api(path, {**publish, "names": names})[0], 400, "collision or invalid local name")
+        catalog = ok(path, {"action": "commands"})
+        eq(catalog, ok("/api/commands"), "owner catalog through host")
+        eq(sorted(c["name"] for c in catalog if c["name"].startswith("post.")), ["post.cycle", "post.forward"], "atomic batch")
+
+        def command(chat_id, line, auth=True):
+            body = {"chat_id": chat_id, "input": {"type": "line", "line": line}}
+            return request(BACKEND, "/api/commands/execute", body, token=auth)
+
+        eq(command(chat, "/post.private")[0], 404, "private command hidden from owner")
+        eq(command(other, "/post.private", token)[1]["text"], str(bob["id"]), "user bound by chat")
+        eq(command(chat, '/post.forward "Ada Lovelace"')[1], {"type": "text", "text": "Welcome, Ada Lovelace!"}, "Python calls Rust")
+        eq(command(chat, "/post.forward")[0], 400, "required argument")
+        assert command(chat, "/post.cycle")[0] >= 400, "recursive call rejected"
+        call = {"action": "execute", "chat_id": chat, "name": "queue", "arguments": {}}
+        eq(ok(path, call)["type"], "table", "host calls builtin")
+        eq(api(path, {**call, "chat_id": other})[0], 400, "host cannot target another user's chat")
+        eq(messages(chat), [], "commands never enter history")
+        eq(calls("main"), [], "commands never start a model turn")
+        script({"text": "literal"})
+        turn(chat, "/post.forward ignored")
+        assert "post.forward" not in calls("main")[-1]["tool_names"], "commands are absent from model tools"
+        eq(messages(chat)[0]["content"], "/post.forward ignored", "plain chat text stays literal")
+        ok(path, {**publish, "names": ["pick", "bad"]})
+        eq(command(chat, "/post.forward Ada")[0], 404, "global replacement removes old names")
+        eq(command(chat, "/post.pick")[1]["options"][0]["arguments"], {}, "select arguments")
+        eq(command(chat, "/post.bad")[0], 500, "malformed table rejected")
+        eq(command(other, "/post.private", token)[0], 200, "global replacement preserves personal commands")
+        ok(path, {**private, "names": []})
+        eq(command(other, "/post.private", token)[0], 404, "cleared personal list")
+        ok("/api/plugins/enable", {**key, "enabled": False})
+        eq(command(chat, "/post.pick")[0], 404, "disable removes registrations")
+    finally:
+        if bob:
+            api(f"/api/users?id={bob['id']}", None, "DELETE")
+        api("/api/plugins/external/uninstall", {**key, "remove_data": True})
+
+
+@scenario
+def plugin_posts_share_the_chat_queue():
+    # Plugin-created chats use the owner's default binding.
+    settings(llm_provider="llama-cpp", active_model="fake.gguf", launch_profile_id=PROFILE)
     key = {"plugin_name": "scenario", "plugin_subname": "post"}
     path = "/api/plugins/scenario/post/messages"
     task = install_staged(stage_plugin_file(posting_plugin()))

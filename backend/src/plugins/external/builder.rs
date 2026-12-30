@@ -136,6 +136,7 @@ impl PluginBuilder for ExternalPluginBuilder {
     /// here: a plugin that is off has no process.
     async fn build(&self, settings: Value, env: &PluginEnv) -> Result<Arc<dyn Plugin>, PluginError> {
         check_settings(&self.manifest.settings, &settings).map_err(PluginError::InvalidState)?;
+        self.supervisor.bind_commands(env.commands.clone());
         self.supervisor.bind_tools(env.tools.clone());
         self.supervisor.bind_events(env.events.clone());
         self.supervisor.bind_chats(env.chats.clone());
@@ -218,6 +219,13 @@ impl ExternalPlugin {
 
 #[async_trait]
 impl Plugin for ExternalPlugin {
+    async fn execute_command(&self, name: &str, arguments: crate::commands::Arguments, user_id: i64, chat_id: i64) -> Result<crate::commands::CommandResult, PluginError> {
+        let params = json!({"name": name, "arguments": arguments, "user_id": user_id, "chat_id": chat_id});
+        let result = self.link.supervisor.call("execute_command", params, DEFAULT_CALL_TIMEOUT).await
+            .map_err(|e| self.link.error(e, DEFAULT_CALL_TIMEOUT))?;
+        serde_json::from_value(result).map_err(|e| PluginError::FailedUnknown(format!("invalid command result: {e}")))
+    }
+
     fn blueprint_nodes(&self) -> Vec<NodeDefinition> {
         if self.link.supervisor.state() != State::Running { return vec![]; }
         self.nodes.read().unwrap().clone()
