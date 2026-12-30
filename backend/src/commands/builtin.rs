@@ -1,3 +1,4 @@
+mod compact;
 mod context;
 mod help;
 mod jobs;
@@ -16,6 +17,7 @@ use crate::{
 pub fn collect(agent: &Arc<Agent>, chats: &Arc<ChatStore>, jobs: &Arc<JobStore>, launches: &Arc<LaunchFacade>) -> Vec<Box<dyn Command>> {
     vec![
         Box::new(help::HelpCommand::new()),
+        Box::new(compact::CompactCommand::new(agent.clone())),
         Box::new(context::ContextCommand::new(agent.clone())),
         Box::new(model::ModelCommand::new(launches.clone(), chats.clone())),
         Box::new(queue::QueueCommand::new(chats.clone())),

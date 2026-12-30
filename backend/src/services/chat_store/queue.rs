@@ -8,11 +8,18 @@ use crate::services::llm::ThinkChoice;
 #[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct QueuedMessage {
     pub id: i64,
+    pub compact: bool,
     pub plugin_source: Option<String>,
     pub append_role: Option<String>,
     pub prompt: String,
     pub images: u32,
     pub file_ids: Vec<i64>,
+}
+
+/// Only an explicit command may enqueue a fold. A prompt's text is always literal.
+pub enum QueueItem {
+    Prompt(QueuedPrompt),
+    Compact,
 }
 
 #[derive(Default)]
@@ -27,7 +34,11 @@ pub struct QueuedPrompt {
 
 impl ChatStore {
     /// Puts a prompt behind any already waiting for this chat.
-    pub async fn enqueue_prompt(&self, chat_id: i64, item: QueuedPrompt) -> Result<i64, ChatStoreErrors> {
+    pub async fn enqueue_prompt(&self, chat_id: i64, item: QueueItem) -> Result<i64, ChatStoreErrors> {
+        let (compact, item) = match item {
+            QueueItem::Prompt(item) => (false, item),
+            QueueItem::Compact => (true, QueuedPrompt::default()),
+        };
         let QueuedPrompt { prompt, images, file_ids, think, plugin_source, append_role } = item;
         let position = queued_prompts::Entity::find()
             .filter(queued_prompts::Column::ChatId.eq(chat_id))
@@ -39,6 +50,7 @@ impl ChatStore {
         let inserted = queued_prompts::Entity::insert(queued_prompts::ActiveModel {
             chat_id: Set(chat_id),
             position: Set(position),
+            compact: Set(compact),
             plugin_source: Set(plugin_source),
             append_role: Set(append_role),
             prompt: Set(prompt),
@@ -64,6 +76,7 @@ impl ChatStore {
             .into_iter()
             .map(|row| QueuedMessage {
                 id: row.id,
+                compact: row.compact,
                 plugin_source: row.plugin_source,
                 append_role: row.append_role,
                 prompt: row.prompt,
@@ -80,8 +93,8 @@ impl ChatStore {
             .into_tuple::<i64>().one(&self.db).await?.is_some())
     }
 
-    /// The row is consumed in the same transaction that stores its message.
-    pub async fn next_queued_prompt(&self, chat_id: i64) -> Result<Option<(i64, QueuedPrompt)>, ChatStoreErrors> {
+    /// Prompts are consumed when stored. A manual fold is consumed when its run takes the slot.
+    pub async fn next_queued_prompt(&self, chat_id: i64) -> Result<Option<(i64, QueueItem)>, ChatStoreErrors> {
         let Some(row) = queued_prompts::Entity::find()
             .filter(queued_prompts::Column::ChatId.eq(chat_id))
             .order_by_asc(queued_prompts::Column::Position)
@@ -91,12 +104,13 @@ impl ChatStore {
         else {
             return Ok(None);
         };
+        if row.compact { return Ok(Some((row.id, QueueItem::Compact))); }
         let images = serde_json::from_value(row.images).unwrap_or_default();
         let file_ids = serde_json::from_value(row.file_ids).unwrap_or_default();
         let think = row.think.and_then(|text| serde_json::from_str::<ThinkChoice>(&text).ok());
-        Ok(Some((row.id, QueuedPrompt {
+        Ok(Some((row.id, QueueItem::Prompt(QueuedPrompt {
             prompt: row.prompt, images, file_ids, think, plugin_source: row.plugin_source, append_role: row.append_role,
-        })))
+        }))))
     }
 
     /// Drops every prompt waiting for this chat.

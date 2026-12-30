@@ -10,6 +10,7 @@ pub struct Model {
     pub chat_id: i64,
     pub plugin_source: Option<String>,
     pub append_role: Option<String>,
+    pub compact: bool,
     pub position: i32,
     pub prompt: String,
     pub images: Json,

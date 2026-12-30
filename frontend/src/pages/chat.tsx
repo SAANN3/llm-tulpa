@@ -42,6 +42,7 @@ import {describeRunEnd} from '../utils/run-end.ts'
 import type {Decision, QueuedMessage, RunEnded, StopTarget} from '../api/agent/types'
 
 const waitingText = (index: number, item: QueuedMessage): string => {
+    if (item.compact) return `${index + 1}. Waiting — Compact chat`
     const source = item.plugin_source ? `${item.append_role === 'assistant' ? 'Assistant' : 'You'} · ${item.plugin_source} — ` : ''
     const text = item.prompt.trim() || 'Attachment'
     const extras = [

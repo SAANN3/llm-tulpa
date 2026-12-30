@@ -14,7 +14,7 @@ use super::live::{Live, StepDef, StepsReport};
 use super::model_call::ModelCall;
 use super::prompts;
 use crate::facade::one_shot::OneShot;
-use crate::services::chat_store::{ChatFacts, ChatStore, Message};
+use crate::services::chat_store::{Chat, ChatFacts, ChatStore, Message};
 use crate::services::error::ErrorService;
 use crate::services::event_bus::{CallKind, StepState};
 use crate::services::llm::{ChatMessage, ReplyPiece, ThinkChoice};
@@ -164,10 +164,6 @@ impl Compaction {
     /// that is stopped leaves the chat as it was (the notes it may have saved already are kept, as they are
     /// whenever the fold fails later).
     pub(super) async fn maybe_compact(&self, chat_id: i64, prompt_eval_count: Option<u64>, think: Option<ThinkChoice>, live: Option<&Live>) {
-        self.compact_if_needed(chat_id, prompt_eval_count, think, live).await;
-    }
-
-    async fn compact_if_needed(&self, chat_id: i64, prompt_eval_count: Option<u64>, think: Option<ThinkChoice>, live: Option<&Live>) {
         // The thresholds follow the window the chat's own model runs under (its launch profile's
         // context), not one global number. A failed lookup is a reason to skip this check, not to fail.
         let chat = match self.chat_store.chat(chat_id).await {
@@ -192,6 +188,19 @@ impl Compaction {
             return;
         }
 
+        let _ = self.run_fold(chat, context, Some(trigger_tokens), prompt_eval_count, think, live).await;
+    }
+
+    pub(super) async fn manual(&self, chat_id: i64, live: &Live) -> Result<bool, ErrorService> {
+        let chat = self.chat_store.chat(chat_id).await?;
+        let context = self.model.context_of(&chat).await?;
+        let known = chat.last_prompt_tokens.map(|count| count as u64);
+        self.run_fold(chat, context, None, known, None, Some(live)).await
+    }
+
+    // Only automatic folds have a threshold, a retry backoff and a clearing-only fast path.
+    async fn run_fold(&self, chat: Chat, context: u64, trigger_tokens: Option<u64>, prompt_eval_count: Option<u64>, think: Option<ThinkChoice>, live: Option<&Live>) -> Result<bool, ErrorService> {
+        let chat_id = chat.id;
         let started_at = chrono::Utc::now();
         self.plugin_events.fire(PluginEvent::CompactionStarted {
             user_id: chat.user_id, chat_id, status: CompactionStatus::Running, state: &chat,
@@ -211,9 +220,13 @@ impl Compaction {
                 user_id: state.user_id, chat_id, status, state: &state, started_at, detail: detail.as_deref(),
             }).await;
         }
+        match status {
+            CompactionStatus::Failed => Err(ErrorService::internal(detail.unwrap_or_else(|| "compaction failed".into()))),
+            _ => Ok(matches!(status, CompactionStatus::Completed)),
+        }
     }
 
-    async fn compact_attempt(&self, chat_id: i64, context: u64, trigger_tokens: u64, prompt_eval_count: Option<u64>, think: Option<ThinkChoice>, live: Option<&Live>) -> (CompactionStatus, Option<String>) {
+    async fn compact_attempt(&self, chat_id: i64, context: u64, trigger_tokens: Option<u64>, prompt_eval_count: Option<u64>, think: Option<ThinkChoice>, live: Option<&Live>) -> (CompactionStatus, Option<String>) {
         tracing::info!(
             chat_id,
             prompt_eval_count,
@@ -228,37 +241,39 @@ impl Compaction {
         // Dropping old tool results is cheaper than a model-written summary and loses nothing the
         // model can't fetch again; fold only when that wasn't enough
         let mut notes_saved = false;
-        match self.plan_clearing(chat_id, context).await {
-            Ok(Some(plan)) => {
-                // The notes are asked for while the prompt is still the one the model server holds:
-                // applying the plan rewrites it, and the request would be a cold read of the whole history
-                self.ask_before_fold(chat_id, think.clone(), prompt_eval_count, report).await;
-                notes_saved = true;
-                let freed_chars = plan.freed_chars();
-                match self.chat_store.set_context_boundaries(chat_id, plan.cleared_up_to, plan.thinking_trimmed_up_to).await {
-                    Ok(()) => {
-                        let estimated = prompt_eval_count.unwrap_or(0).saturating_sub(clearing::estimate_tokens(freed_chars));
-                        let target = (trigger_tokens as f64 * CLEARED_ENOUGH_FRACTION / TRIGGER_FRACTION) as u64;
-                        if estimated < target {
-                            tracing::info!(chat_id, freed_chars, estimated, "old tool results cleared, no fold needed");
-                            if let Some(report) = report {
-                                report.skip_waiting("old tool results cleared instead");
+        if let Some(trigger_tokens) = trigger_tokens {
+            match self.plan_clearing(chat_id, context).await {
+                Ok(Some(plan)) => {
+                    // The notes are asked for while the prompt is still the one the model server holds:
+                    // applying the plan rewrites it, and the request would be a cold read of the whole history
+                    self.ask_before_fold(chat_id, think.clone(), prompt_eval_count, report).await;
+                    notes_saved = true;
+                    let freed_chars = plan.freed_chars();
+                    match self.chat_store.set_context_boundaries(chat_id, plan.cleared_up_to, plan.thinking_trimmed_up_to).await {
+                        Ok(()) => {
+                            let estimated = prompt_eval_count.unwrap_or(0).saturating_sub(clearing::estimate_tokens(freed_chars));
+                            let target = (trigger_tokens as f64 * CLEARED_ENOUGH_FRACTION / TRIGGER_FRACTION) as u64;
+                            if estimated < target {
+                                tracing::info!(chat_id, freed_chars, estimated, "old tool results cleared, no fold needed");
+                                if let Some(report) = report {
+                                    report.skip_waiting("old tool results cleared instead");
+                                }
+                                return (CompactionStatus::Completed, None);
                             }
-                            return (CompactionStatus::Completed, None);
+                            tracing::info!(chat_id, freed_chars, estimated, "old tool results cleared, still above the target: folding");
                         }
-                        tracing::info!(chat_id, freed_chars, estimated, "old tool results cleared, still above the target: folding");
+                        Err(e) => tracing::warn!("clearing old tool results failed for chat {chat_id}: {e:?}"),
                     }
-                    Err(e) => tracing::warn!("clearing old tool results failed for chat {chat_id}: {e:?}"),
                 }
+                Ok(None) => {}
+                Err(e) => tracing::warn!(
+                    "clearing old tool results failed for chat {chat_id}: {}",
+                    e.message.as_deref().unwrap_or("unknown error")
+                ),
             }
-            Ok(None) => {}
-            Err(e) => tracing::warn!(
-                "clearing old tool results failed for chat {chat_id}: {}",
-                e.message.as_deref().unwrap_or("unknown error")
-            ),
         }
 
-        match self.compact(chat_id, Self::keep_chars(trigger_tokens), notes_saved, think, prompt_eval_count, report).await {
+        match self.compact(chat_id, trigger_tokens.map(Self::keep_chars), notes_saved, think, prompt_eval_count, report).await {
             Ok(changed) => {
                 self.backoff.lock().unwrap().remove(&chat_id);
                 (if changed { CompactionStatus::Completed } else { CompactionStatus::Skipped }, None)
@@ -268,7 +283,9 @@ impl Compaction {
                     "history compaction failed for chat {chat_id}: {}",
                     e.message.as_deref().unwrap_or("unknown error")
                 );
-                self.backoff.lock().unwrap().insert(chat_id, prompt_eval_count.unwrap_or(0));
+                if trigger_tokens.is_some() {
+                    self.backoff.lock().unwrap().insert(chat_id, prompt_eval_count.unwrap_or(0));
+                }
                 (CompactionStatus::Failed, e.message)
             }
         }
@@ -282,7 +299,7 @@ impl Compaction {
     async fn compact(
         &self,
         chat_id: i64,
-        keep_chars: usize,
+        keep_chars: Option<usize>,
         notes_saved: bool,
         think: Option<ThinkChoice>,
         known_prompt_tokens: Option<u64>,
@@ -296,23 +313,27 @@ impl Compaction {
         // What stays in the prompt is judged at its real size, stubs included
         clearing::stub_cleared(&mut messages, chat.cleared_up_to_message_id);
 
-        let trim_thinking = self.settings_store.trim_old_thinking(chat.user_id).await?;
-        let sizes: Vec<usize> = messages
-            .iter()
-            .map(|message| {
-                let thinking = message.thinking.as_deref().map_or(0, str::len);
-                message.content.len()
-                    + if trim_thinking {
-                        thinking.min(clearing::thinking_cap(message.id, chat.thinking_trimmed_up_to_message_id))
-                    } else {
-                        thinking
-                    }
-                    + message.images.len() * IMAGE_COST_CHARS
-                    + Self::fixed_cost_chars(message)
-            })
-            .collect();
-        let split_at = pick_compaction_boundary(&sizes, keep_chars);
-
+        let split_at = if let Some(keep_chars) = keep_chars {
+            let trim_thinking = self.settings_store.trim_old_thinking(chat.user_id).await?;
+            let sizes: Vec<usize> = messages
+                .iter()
+                .map(|message| {
+                    let thinking = message.thinking.as_deref().map_or(0, str::len);
+                    message.content.len()
+                        + if trim_thinking {
+                            thinking.min(clearing::thinking_cap(message.id, chat.thinking_trimmed_up_to_message_id))
+                        } else {
+                            thinking
+                        }
+                        + message.images.len() * IMAGE_COST_CHARS
+                        + Self::fixed_cost_chars(message)
+                })
+                .collect();
+            pick_compaction_boundary(&sizes, keep_chars)
+        } else {
+            // Keep the latest request together with all of its tool calls and results.
+            messages.iter().rposition(|message| message.role == "user").unwrap_or(0)
+        };
         if split_at == 0 {
             tracing::info!(
                 chat_id,
@@ -326,6 +347,12 @@ impl Compaction {
             return Ok(false);
         }
 
+        if keep_chars.is_none() {
+            // A standalone fold may be the first operation after the server was unloaded.
+            let provider = self.model.provider(&chat)?;
+            let params = self.model.params(&chat).await?;
+            self.model.hold(&chat, provider.as_ref(), params.launch.as_ref()).await?;
+        }
         let to_fold = &messages[..split_at];
         let new_boundary_id = to_fold.last().map(|m| m.id).unwrap_or(after_id);
 

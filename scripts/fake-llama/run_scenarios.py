@@ -278,6 +278,50 @@ def stop_drops_the_call_in_flight():
     eq(turn(chat, "again")["last_end"]["reason"], "answered", "next run")
 
 
+def compact(chat):
+    return ok("/api/commands/execute", {"chat_id": chat, "input": {"type": "line", "line": "/compact"}})
+
+
+@scenario
+def manual_compaction_respects_the_queue_and_keeps_the_latest_turn():
+    settings()
+    chat = new_chat("manual fold")
+    compact(chat)
+    wait_for(lambda: (state(chat).get("last_end") or {}).get("reason") == "compacted", what="empty fold")
+    eq(calls(), [], "empty chat needs no model")
+    script({"text": "first reply"}, {"text": "second reply", "delay": 1}, {"text": "third reply"})
+    turn(chat, "/compact")
+    ok("/api/agent/turn", {"chat_id": chat, "prompt": "keep this request"})
+    wait_for(lambda: len(calls("main")) == 2, what="second turn")
+    compact(chat)
+    ok("/api/agent/turn", {"chat_id": chat, "prompt": "third"})
+    eq([m["compact"] for m in state(chat)["queued"]], [True, False], "fold ahead of third turn")
+    wait_for(lambda: len(calls("main")) == 3, what="turn after manual fold")
+    wait_idle(chat)
+    eq(len(calls("summary")), 1, "one explicit fold below the threshold")
+    sent = calls("main")[-1]["messages"]
+    has(sent[0]["content"], "The fake summary of the excerpt", "summary in next turn")
+    eq([m["content"] for m in sent[-3:-1]], ["keep this request", "second reply"], "intact latest turn")
+    eq([m["content"] for m in messages(chat) if m["role"] == "user"], ["/compact", "keep this request", "third"], "only literal prompts enter history")
+
+
+@scenario
+def stop_during_manual_compaction():
+    settings()
+    chat = new_chat("stop manual fold")
+    script({"text": "first reply"}, {"text": "second reply"})
+    turn(chat, "first")
+    turn(chat, "second")
+    request(FAKE, "/__slow", {"prompt_delay": 2.0})
+    compact(chat)
+    wait_for(lambda: state(chat).get("steps"), what="manual fold under way")
+    eq(api("/api/agent/stop", {"chat_id": chat})[0], 204, "stop")
+    end = wait_idle(chat, 10)
+    eq(end["last_end"]["reason"], "stopped", "manual fold stopped")
+    eq(end["steps"], [], "no steps left")
+    eq(len(messages(chat)), 4, "messages untouched")
+
+
 @scenario
 def commands_are_explicit_and_stop_keeps_the_queue():
     settings()

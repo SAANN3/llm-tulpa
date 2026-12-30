@@ -181,6 +181,11 @@ impl Turn {
         self.model.release(chat_id);
     }
 
+    pub(super) async fn compact_now(&self, chat_id: i64, run: &RunTracker) -> Result<bool, ErrorService> {
+        let live = Live::new(chat_id, self.events.clone(), run.clone());
+        self.compaction.manual(chat_id, &live).await
+    }
+
     /// Compacts the chat first when the request about to be sent would not fit. The size is the one the
     /// model server measured for the last request plus what has been added since: a tool result can be
     /// bigger than everything before it, and a check made on the last measurement alone lets the next

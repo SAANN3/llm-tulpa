@@ -255,6 +255,7 @@ impl AgentNodes {
                         .await
                         .map_err(message)?;
                 }
+                RunEndReason::Compacted => return Err("unexpected compaction in a service chat".into()),
                 RunEndReason::Stopped => return Err("agent was stopped".into()),
                 RunEndReason::Failed => {
                     return Err(end.detail.unwrap_or_else(|| "agent failed".into()));

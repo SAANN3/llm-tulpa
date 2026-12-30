@@ -11,6 +11,8 @@ export const describeRunEnd = (end: RunEnded, stepLimit: number | null): string 
     const seconds = Math.max(0, (Date.parse(end.ended_at) - Date.parse(end.started_at)) / 1000)
     const spent = `${formatDurationShort(seconds)}${end.eval_tokens > 0 ? `, ${formatTokenCount(end.eval_tokens)} tokens` : ''}`
     switch (end.reason) {
+        case 'compacted':
+            return end.detail ?? `Compacted earlier turns in ${spent}`
         case 'stopped':
             return `Stopped after ${spent}`
         case 'step_limit':
@@ -23,4 +25,4 @@ export const describeRunEnd = (end: RunEnded, stepLimit: number | null): string 
 }
 
 /** What a chat's row says about a run that just ended, until the chat is opened (a run the user stopped has nothing to say) */
-export const unseenEndOf = (reason: RunEndReason): UnseenEnd | null => (reason === 'stopped' ? null : reason)
+export const unseenEndOf = (reason: RunEndReason): UnseenEnd | null => (reason === 'compacted' || reason === 'stopped' ? null : reason)

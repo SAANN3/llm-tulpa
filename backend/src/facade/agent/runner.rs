@@ -28,7 +28,7 @@ use super::history::History;
 use super::pending::{AgentToolCall, Allowance, Decision};
 use super::ChatOut;
 use tokio::sync::oneshot;
-use crate::services::chat_store::{ChatStore, MessageTimings, NewMessage, QueuedMessage, QueuedPrompt};
+use crate::services::chat_store::{ChatStore, MessageTimings, NewMessage, QueueItem, QueuedMessage, QueuedPrompt};
 use crate::services::error::ErrorService;
 use crate::services::event_bus::{CallStatus, EventBus, RunEndReason, ServerEvent, StepList};
 use crate::services::file_store::FileStore;
@@ -145,6 +145,7 @@ pub enum Policy {
 
 /// What a run starts with.
 enum Start {
+    Compact,
     /// The user's prompt, already stored.
     Prompt { request: Option<i64> },
     /// A finished background job (or sub-agent): its notice is the reason for the run.
@@ -160,6 +161,7 @@ enum Start {
 
 /// How a run ended.
 enum RunEnd {
+    Compacted { changed: bool },
     Answered(String),
     StepLimit,
     Stopped,
@@ -310,20 +312,20 @@ impl TurnRunner {
         let item = QueuedPrompt { prompt, images, file_ids, think, ..Default::default() };
         if matches!(policy, Policy::Attended) && (self.has_run(chat_id) || self.waiting_for_permission(chat_id).await?
             || self.chat_store.has_queued_prompt(chat_id).await?) {
-            self.enqueue(chat_id, item).await?;
+            self.enqueue(chat_id, QueueItem::Prompt(item)).await?;
             return Ok(StartedTurn { user_message_id: 0, queued: true, run: RunHandle::closed() });
         }
         self.begin_prompt(self.claim(chat_id)?, item, None, policy).await
     }
 
-    async fn enqueue(&self, chat_id: i64, item: QueuedPrompt) -> Result<i64, ErrorService> {
+    async fn enqueue(&self, chat_id: i64, item: QueueItem) -> Result<i64, ErrorService> {
         let id = self.chat_store.enqueue_prompt(chat_id, item).await?;
         self.events.publish(ServerEvent::QueueChanged { chat_id });
         Ok(id)
     }
 
     /// The queue id lets a plugin match the eventual answer even if another run is still in progress.
-    pub(super) async fn post(&self, chat_id: i64, item: QueuedPrompt) -> Result<i64, ErrorService> {
+    pub(super) async fn post(&self, chat_id: i64, item: QueueItem) -> Result<i64, ErrorService> {
         self.check_chat_policy(chat_id, Policy::Attended).await?;
         let guard = self.queue_lock(chat_id).lock_owned().await;
         let id = self.enqueue(chat_id, item).await?;
@@ -368,6 +370,14 @@ impl TurnRunner {
     async fn deliver_waiting(&self, chat_id: i64) -> Result<(), ErrorService> {
         while let Some((id, item)) = self.chat_store.next_queued_prompt(chat_id).await? {
             self.check_chat_policy(chat_id, Policy::Attended).await?;
+            let QueueItem::Prompt(item) = item else {
+                let slot = self.claim(chat_id)?;
+                if !self.chat_store.delete_queued_prompt(chat_id, id).await? { continue; }
+                self.suggestion.cancel(chat_id);
+                self.events.publish(ServerEvent::QueueChanged { chat_id });
+                self.spawn(slot, None, Start::Compact, Policy::Attended);
+                break;
+            };
             if item.append_role.is_none() {
                 self.begin_prompt(self.claim(chat_id)?, item, Some(id), Policy::Attended).await?;
                 break;
@@ -667,7 +677,7 @@ impl TurnRunner {
             RunEnd::Subagent(result) => Ok(result),
             RunEnd::Failed(e) => Err(e),
             RunEnd::Stopped => Ok(SubagentResult::Incomplete("the sub-agent was stopped".to_string())),
-            RunEnd::Answered(_) | RunEnd::StepLimit | RunEnd::WaitingForPermission | RunEnd::NothingToDo => {
+            RunEnd::Answered(_) | RunEnd::Compacted { .. } | RunEnd::StepLimit | RunEnd::WaitingForPermission | RunEnd::NothingToDo => {
                 Ok(SubagentResult::Incomplete("the sub-agent's run ended without a result".to_string()))
             }
         }
@@ -721,7 +731,7 @@ impl TurnRunner {
             };
             // A job that ended during the run's last model call found the chat busy and was not woken for:
             // look again once the chat is free (a wake-up with nothing to report ends at once)
-            let look_again = matches!(policy, Policy::Attended) && matches!(end, RunEnd::Answered(_) | RunEnd::StepLimit);
+            let look_again = matches!(policy, Policy::Attended) && matches!(end, RunEnd::Answered(_) | RunEnd::Compacted { .. } | RunEnd::StepLimit);
             // The end is recorded and told before the chat is free, so a new run's start can't come first; the state
             // already says idle (the run is marked ended), which is what a page asking on `RunEnded` needs
             let ended = runner.finish(chat_id, &end, &run).await;
@@ -769,6 +779,9 @@ impl TurnRunner {
             self.turn_progress.lock().unwrap().remove(&chat_id);
         }
         let (reason, detail, status) = match end {
+            RunEnd::Compacted { changed } => (
+                RunEndReason::Compacted, (!changed).then(|| "No older turns to compact.".to_string()), None,
+            ),
             RunEnd::Answered(_) => (RunEndReason::Answered, None, None),
             RunEnd::StepLimit => (RunEndReason::StepLimit, None, None),
             RunEnd::Stopped => (RunEndReason::Stopped, None, None),
@@ -818,7 +831,7 @@ impl TurnRunner {
             RunEndReason::Failed => "failed",
             RunEndReason::StepLimit => "step_limit",
             RunEndReason::WaitingForPermission => "waiting_for_permission",
-            RunEndReason::Stopped => return,
+            RunEndReason::Stopped | RunEndReason::Compacted => return,
         };
         if let Err(e) = self.chat_store.set_unseen_end(chat_id, name).await {
             tracing::warn!(chat_id, "couldn't record how the run ended: {e:?}");
@@ -879,6 +892,10 @@ impl TurnRunner {
         // An answer continues the turn it answers: the step limit counts the whole turn
         let mut steps = if matches!(start, Start::Answer { .. }) { self.turn_progress.lock().unwrap().get(&chat_id).map_or(0, |p| p.steps) } else { 0 };
         match start {
+            Start::Compact => {
+                let changed = self.turn.compact_now(chat_id, &run).await?;
+                return Ok(if run.is_stopped() { RunEnd::Stopped } else { RunEnd::Compacted { changed } });
+            }
             Start::Answer { decisions } => {
                 // The answers come first: the calls they are about run before the model is asked anything
                 match self.run_tools(chat_id, policy, auto_confirm, Some(&decisions), &run).await? {

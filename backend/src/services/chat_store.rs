@@ -1,6 +1,6 @@
 mod entities;
 mod queue;
-pub use queue::{QueuedMessage, QueuedPrompt};
+pub use queue::{QueueItem, QueuedMessage, QueuedPrompt};
 mod export;
 mod find;
 mod rewind;

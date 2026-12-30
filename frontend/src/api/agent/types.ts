@@ -48,7 +48,7 @@ export interface Decision {
     allowance: Allowance
 }
 
-export type RunEndReason = 'answered' | 'failed' | 'stopped' | 'step_limit' | 'waiting_for_permission'
+export type RunEndReason = 'compacted' | 'answered' | 'failed' | 'stopped' | 'step_limit' | 'waiting_for_permission'
 
 /** How a run ended, kept until the next one starts. */
 export interface RunEnded {
@@ -93,6 +93,7 @@ export interface TurnState {
 
 /** One prompt waiting behind the current turn. `images` is how many pictures are attached; the bytes are not in this poll. */
 export interface QueuedMessage {
+    compact: boolean
     plugin_source?: string | null
     append_role?: 'user' | 'assistant' | null
     id: number

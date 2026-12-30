@@ -101,7 +101,8 @@ option describes current state and never triggers a call by itself.
 | `/context` | Used tokens, window size, compaction threshold and whether usage was measured |
 | `/model` | Registered models and launch profiles, with the current binding selected |
 | `/model "model name" [provider] [profile_id]` | Switch this chat to an installed model for subsequent turns. The provider defaults to the current one. A profile must belong to the requested model. |
-| `/queue` | Waiting messages in delivery order |
+| `/queue` | Waiting messages and compactions in delivery order |
+| `/compact` | Queue a summary of earlier turns even below the automatic threshold. The latest turn stays intact. If there are no earlier turns, the model is skipped. |
 | `/jobs` | Background jobs for this chat, oldest first |
 | `/stop` | Stop the current turn or permission wait and continue the queue. An idle chat returns HTTP 409. |
 

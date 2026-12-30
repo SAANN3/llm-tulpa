@@ -28,7 +28,7 @@ impl Command for QueueCommand {
         let queued = self.chats.queued_messages(ctx.chat.id).await?;
         Ok(CommandResult::table(["Source", "Message", "Images", "Files"], queued.into_iter().map(|msg| [
             msg.plugin_source.unwrap_or_else(|| "User".into()),
-            msg.prompt,
+            if msg.compact { "/compact".into() } else { msg.prompt },
             msg.images.to_string(),
             msg.file_ids.len().to_string(),
         ])))

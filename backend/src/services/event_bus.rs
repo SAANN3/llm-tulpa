@@ -188,6 +188,8 @@ pub enum StepState {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RunEndReason {
+    /// A manual fold finished without producing a chat reply.
+    Compacted,
     /// The model replied without asking for a tool.
     Answered,
     /// A model call or a store failed; `detail` says what.

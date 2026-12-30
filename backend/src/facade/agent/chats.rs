@@ -1,6 +1,6 @@
 use super::Agent;
 use crate::services::{
-    chat_store::{Chat, ChatStoreErrors, QueuedPrompt},
+    chat_store::{Chat, ChatStoreErrors, QueueItem, QueuedPrompt},
     error::ErrorService,
     event_bus::ServerEvent,
     tool_selection_store::{ToolMode, ToolSelectionStore},
@@ -63,6 +63,6 @@ impl Agent {
                 return Err(ErrorService::new(axum::http::StatusCode::NOT_FOUND, "attachment not found"));
             }
         }
-        self.runner.post(chat_id, item).await
+        self.runner.post(chat_id, QueueItem::Prompt(item)).await
     }
 }

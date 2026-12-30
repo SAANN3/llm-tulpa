@@ -9,7 +9,7 @@ use tokio::sync::{broadcast, Semaphore};
 use utoipa::ToSchema;
 
 use crate::services::{
-    chat_store::{ChatStore, ToolCallOut},
+    chat_store::{ChatStore, QueueItem, ToolCallOut},
     error::ErrorService,
     event_bus::{EventBus, ServerEvent},
     file_store::FileStore,
@@ -248,6 +248,10 @@ impl Agent {
     /// Stops the chat's run: the model call in flight is dropped. A tool already running finishes.
     pub async fn stop(&self, chat_id: i64, target: StopTarget, started_at: Option<DateTimeUtc>) -> Result<(), ErrorService> {
         self.runner.stop(chat_id, target, started_at).await
+    }
+
+    pub async fn queue_compaction(&self, chat_id: i64) -> Result<i64, ErrorService> {
+        self.runner.post(chat_id, QueueItem::Compact).await
     }
 
     /// Drops one prompt waiting behind this chat's turn.
