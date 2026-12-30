@@ -5,6 +5,7 @@ import {Navigate, useLocation, useNavigate, useSearchParams} from 'react-router-
 import '../styles/chat.scss'
 import type {ThinkChoice} from '../api/agent/types'
 import {getChats} from '../api/chats/get'
+import {forkChat} from '../api/chats/fork'
 // Named apart from the page's own setChatModel state setter
 import {setChatModel as saveChatModel} from '../api/chats/set-model'
 import {setChatProfile} from '../api/chats/set-profile'
@@ -68,6 +69,7 @@ const Chat = () => {
 const ChatView = ({chatId}: { chatId: number }) => {
     const {settings} = useSettings()
     const lazyListRef = useRef<LazyListHandle>(null)
+    const forkingRef = useRef(false)
     const {messages, ready, loadOlder, fetchNew, reload, hideMessage, rewind, loadingHistory, retryHistory} = useMessages(chatId, () =>
         lazyListRef.current?.jumpToBottom(),
     )
@@ -330,6 +332,21 @@ const ChatView = ({chatId}: { chatId: number }) => {
         }
     }
 
+    const handleFork = async (messageId: number) => {
+        if (forkingRef.current) return
+        forkingRef.current = true
+        const forChatId = chatId
+        setTurnError(null)
+        try {
+            const fork = await forkChat(chatId, messageId)
+            if (chatIdRef.current === forChatId) navigate(`/chat?id=${fork.id}`)
+        } catch (e) {
+            if (chatIdRef.current === forChatId) setTurnError(errorReason(e, "Couldn't fork that — the chat is unchanged."))
+        } finally {
+            forkingRef.current = false
+        }
+    }
+
     const [confirming, setConfirming] = useState<{ kind: 'regenerate' | 'delete'; messageId: number; later: number } | null>(null)
 
     const sendRef = useRef(handleSend)
@@ -463,6 +480,9 @@ const ChatView = ({chatId}: { chatId: number }) => {
                                                 : undefined}
                                             onDelete={canCut && m.id != null
                                                 ? () => setConfirming({kind: 'delete', messageId: m.id as number, later: messages.length - i - 1})
+                                                : undefined}
+                                            onFork={m.id != null && parentChatId === null && (!busy || i < messages.length - 1 || m.role === 'user')
+                                                ? () => void handleFork(m.id as number)
                                                 : undefined}
                                             isLast={i === messages.length - 1}
                                         />

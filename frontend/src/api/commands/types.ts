@@ -23,3 +23,4 @@ export type CommandResult =
     | {type: 'text'; text: string}
     | {type: 'table'; columns: string[]; rows: string[][]}
     | {type: 'select'; title: string; options: CommandOption[]}
+    | {type: 'open_chat'; chat_id: number}

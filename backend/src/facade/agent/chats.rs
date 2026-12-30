@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::Agent;
 use crate::services::{
     chat_store::{Chat, ChatStoreErrors, QueueItem, QueuedPrompt},
@@ -50,6 +52,32 @@ impl Agent {
         let chat = self.chat_store.chat(chat.id).await?;
         self.tool_context.events.publish(ServerEvent::ChatCreated { chat_id: chat.id });
         Ok(chat)
+    }
+
+    pub(crate) async fn fork_chat(
+        &self, user_id: i64, chat_id: i64, at_message_id: Option<i64>,
+    ) -> Result<Chat, ErrorService> {
+        let plan = self.chat_store.fork_plan(user_id, chat_id, at_message_id).await?;
+        let mut files = HashMap::new();
+        // Copy bytes outside the transaction. Until commit these copies belong to no chat.
+        let result = async {
+            for &id in &plan.file_ids {
+                let copy = self.tool_context.file_store.stage_copy(id, user_id).await?;
+                files.insert(id, copy.id);
+            }
+            Ok::<_, ErrorService>(self.chat_store.insert_fork(plan, &files).await?)
+        }.await;
+
+        if result.is_err() {
+            for id in files.into_values() {
+                if let Err(err) = self.tool_context.file_store.delete(id).await {
+                    tracing::warn!("failed to remove staged fork file {id}: {err:?}");
+                }
+            }
+        }
+        let fork = result?;
+        self.tool_context.events.publish(ServerEvent::ChatCreated { chat_id: fork.id });
+        Ok(fork)
     }
 
     pub(crate) async fn post(&self, owner: i64, chat_id: i64, item: QueuedPrompt) -> Result<i64, ErrorService> {

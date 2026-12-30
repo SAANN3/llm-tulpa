@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Plugins can register global and per-user chat commands with typed arguments and invoke built-in or other plugin commands in owner chats.
 - The authenticated command API lists available commands and accepts a slash command or typed named arguments. Results stay out of chat history.
 - `/compact` queues a summary of earlier turns while keeping the latest turn intact. Schema version 37.
+- A chat can be forked into an independent copy: `/fork` from the latest message, or the Fork button on a finished message. The fork carries the chat's model, tool selection, folder and attachments, and lands in the new chat. Forks include only complete tool exchanges. Copied messages retain their timings without counting twice in usage reports. Schema version 38.
 - Plugins can create and search owner chats, queue a message, start a turn or add a user or assistant message to history. The queue and chat show which plugin posted it. Schema version 36.
 - In chat, **Stop current** moves on to the next waiting message. Its menu lets you **Clear queue** while the current run continues or **Stop all** to cancel both. Deleting the queue asks for confirmation.
 - Plugins can offer labelled choices in owner settings and per-user tabs. Tool arguments and blueprint nodes support the same string choices. Saved choices that disappear after an update are marked unavailable.

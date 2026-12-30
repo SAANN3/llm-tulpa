@@ -36,6 +36,8 @@ const Result = ({result, commands}: {result: CommandResult; commands: Commands})
                     <span>{option.selected ? '[x]' : '[ ]'} {option.label}</span>
                 </Button>)}
             </>
+        case 'open_chat':
+            return null
     }
 }
 

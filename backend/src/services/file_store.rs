@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use axum::http::StatusCode;
 use chrono::Utc;
 use entities::files;
-use sea_orm::{prelude::*, sea_query::Expr, ActiveValue::Set, Condition, DatabaseConnection};
+use sea_orm::{prelude::*, sea_query::Expr, ActiveValue::Set, Condition, DatabaseConnection, DatabaseTransaction, DbErr};
 
 use crate::services::error::ErrorService;
 
@@ -90,8 +90,17 @@ impl FileStore {
             .await
             .map_err(|e| FileStoreErrors::Io(format!("couldn't write '{}': {e}", full_path.display())))?;
 
-        self.create(user_id, chat_id, full_path.to_string_lossy().to_string(), file_name.to_string(), read_only)
-            .await
+        self.register_written_file(user_id, chat_id, full_path, file_name.to_string(), read_only).await
+    }
+
+    async fn register_written_file(
+        &self, user_id: i64, chat_id: Option<i64>, path: PathBuf, name: String, read_only: Option<bool>,
+    ) -> Result<FileRecord, FileStoreErrors> {
+        let result = self.create(user_id, chat_id, path.to_string_lossy().into_owned(), name, read_only).await;
+        if result.is_err() {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+        result
     }
 
     /// Duplicates an existing file this store manages: a new on-disk copy of its
@@ -100,24 +109,26 @@ impl FileStore {
     /// leaves the copy untouched. Errs with `NotFound` if `id` doesn't exist.
     pub async fn copy(&self, id: i64) -> Result<FileRecord, FileStoreErrors> {
         let original = self.get(id).await?;
-        let new_path = self.generate_disk_path(original.chat_id, &original.file_name);
+        let chat_id = original.chat_id;
+        self.copy_to(original, chat_id).await
+    }
 
-        tokio::fs::copy(&original.full_path, &new_path).await.map_err(|e| {
-            FileStoreErrors::Io(format!(
-                "couldn't copy '{}' to '{}': {e}",
-                original.full_path,
-                new_path.display()
-            ))
-        })?;
+    /// The fork's chat ID is assigned only after all attachments have been copied.
+    pub(crate) async fn stage_copy(&self, id: i64, user_id: i64) -> Result<FileRecord, FileStoreErrors> {
+        let original = self.get(id).await?;
+        if original.user_id != user_id {
+            return Err(FileStoreErrors::NotFound);
+        }
+        self.copy_to(original, None).await
+    }
 
-        self.create(
-            original.user_id,
-            original.chat_id,
-            new_path.to_string_lossy().to_string(),
-            original.file_name,
-            Some(original.read_only),
-        )
-        .await
+    async fn copy_to(&self, original: FileRecord, chat_id: Option<i64>) -> Result<FileRecord, FileStoreErrors> {
+        let path = self.generate_disk_path(chat_id, &original.file_name);
+        if let Err(e) = tokio::fs::copy(&original.full_path, &path).await {
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(FileStoreErrors::Io(format!("couldn't copy '{}' to '{}': {e}", original.full_path, path.display())));
+        }
+        self.register_written_file(original.user_id, chat_id, path, original.file_name, Some(original.read_only)).await
     }
 
     /// The on-disk name a brand new file gets: `<utc timestamp>[_<chat_id>]<ext>` (the
@@ -221,6 +232,26 @@ impl FileStore {
             .await?;
         if changed.rows_affected == 0 {
             return Err(FileStoreErrors::NotFound);
+        }
+        Ok(())
+    }
+
+    /// Attaches copied files to a chat inside the caller's transaction — the fork's, so the
+    /// attachments appear with the chat's history rather than after it. Every file must be
+    /// the caller's and still unattached; a shortfall fails the transaction.
+    pub(super) async fn attach_files_in_txn(txn: &DatabaseTransaction, file_ids: &[i64], chat_id: i64, user_id: i64) -> Result<(), DbErr> {
+        if file_ids.is_empty() {
+            return Ok(());
+        }
+        let changed = files::Entity::update_many()
+            .col_expr(files::Column::ChatId, Expr::value(chat_id))
+            .filter(files::Column::Id.is_in(file_ids.to_vec()))
+            .filter(files::Column::UserId.eq(user_id))
+            .filter(files::Column::ChatId.is_null())
+            .exec(txn)
+            .await?;
+        if changed.rows_affected != file_ids.len() as u64 {
+            return Err(DbErr::Custom("couldn't attach all forked files".into()));
         }
         Ok(())
     }

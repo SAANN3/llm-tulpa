@@ -194,6 +194,8 @@ impl ChatStore {
                 messages::Column::LoadDurationMs,
                 messages::Column::PromptProcessedTokens,
             ])
+            // A fork preserves historical timings for display, but incurred no new inference.
+            .filter(messages::Column::IsForkCopy.eq(false))
             .filter(messages::Column::CreatedAt.gte(range.since()))
             .filter(messages::Column::ChatId.in_subquery(
                 chats::Entity::find()

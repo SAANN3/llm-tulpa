@@ -95,7 +95,7 @@ and `select` carries a title and labelled options. Only after an explicit select
 same command again with the chosen option’s `arguments` using the named form. A preselected
 option describes current state and never triggers a call by itself.
 
-The sole built-in command, `/compact`, queues a summary of earlier turns even below the automatic threshold. The latest turn stays intact. If there are no earlier turns, the model is skipped.
+The built-in commands are `/compact`, which queues a summary of earlier turns even below the automatic threshold (the latest turn stays intact; if there are no earlier turns, the model is skipped), and `/fork`, which forks the chat from its latest message into an independent copy and moves to it.
 
 ## Structure
 ```

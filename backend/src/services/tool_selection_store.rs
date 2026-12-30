@@ -5,7 +5,7 @@ use std::fmt;
 
 use axum::http::StatusCode;
 use entities::tool_names;
-use sea_orm::{prelude::*, ActiveValue::Set, DatabaseConnection, DbErr, QueryOrder, TransactionTrait};
+use sea_orm::{prelude::*, ActiveValue::Set, DatabaseConnection, DatabaseTransaction, DbErr, QueryOrder, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -127,6 +127,25 @@ impl ToolSelectionStore {
         self.replace_chat(to_chat, &names).await
     }
 
+    pub(super) async fn copy_to_new_chat(txn: &DatabaseTransaction, from: i64, to: i64) -> Result<(), DbErr> {
+        let names = tool_names::Entity::find()
+            .filter(tool_names::Column::ChatId.eq(from))
+            .all(txn).await?.into_iter().map(|row| row.name).collect::<Vec<_>>();
+        Self::insert_names(txn, Some(to), None, &names).await
+    }
+
+    async fn insert_names(txn: &DatabaseTransaction, chat_id: Option<i64>, user_id: Option<i64>, names: &[String]) -> Result<(), DbErr> {
+        if !names.is_empty() {
+            tool_names::Entity::insert_many(names.iter().map(|name| tool_names::ActiveModel {
+                chat_id: Set(chat_id),
+                user_id: Set(user_id),
+                name: Set(name.clone()),
+                ..Default::default()
+            })).exec_without_returning(txn).await?;
+        }
+        Ok(())
+    }
+
     async fn names_for_chats(&self, ids: &[i64]) -> Result<HashMap<i64, Vec<String>>, ToolSelectionError> {
         if ids.is_empty() {
             return Ok(HashMap::new());
@@ -163,16 +182,7 @@ impl ToolSelectionStore {
     ) -> Result<(), ToolSelectionError> {
         let txn = self.db.begin().await?;
         tool_names::Entity::delete_many().filter(owner.into()).exec(&txn).await?;
-        for name in names {
-            tool_names::ActiveModel {
-                chat_id: Set(chat_id),
-                user_id: Set(user_id),
-                name: Set(name.clone()),
-                ..Default::default()
-            }
-            .insert(&txn)
-            .await?;
-        }
+        Self::insert_names(&txn, chat_id, user_id, names).await?;
         txn.commit().await?;
         Ok(())
     }

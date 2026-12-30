@@ -6,6 +6,7 @@ mod edit_notes;
 mod edit_summary;
 mod export;
 mod find;
+mod fork;
 mod get;
 mod messages;
 mod recent_models;

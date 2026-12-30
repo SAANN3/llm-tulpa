@@ -323,16 +323,40 @@ def stop_during_manual_compaction():
 
 
 @scenario
-def only_compact_is_builtin():
+def builtin_commands_are_compact_and_fork():
     settings()
     chat = new_chat("commands")
     catalog = ok("/api/commands")
-    eq([c["name"] for c in catalog if "." not in c["name"]], ["compact"], "built-in commands")
+    eq(sorted(c["name"] for c in catalog if "." not in c["name"]), ["compact", "fork"], "built-in commands")
     for name in ("help", "context", "model", "queue", "jobs", "stop"):
         request = {"chat_id": chat, "input": {"type": "line", "line": "/" + name}}
         eq(api("/api/commands/execute", request)[0], 404, name)
+    eq(api("/api/commands/execute", {"chat_id": chat, "input": {"type": "line", "line": "/fork"}})[0], 409, "/fork on an empty chat")
     eq(messages(chat), [], "commands do not enter history")
     eq(calls("main"), [], "commands do not start a turn")
+
+
+@scenario
+def fork_preserves_history_without_recounting_usage():
+    settings()
+    chat = new_chat("fork source")
+    script({"tool_calls": [{"name": "os.get_date", "arguments": {}}]}, {"text": "Done."})
+    turn(chat, "What day is it?")
+    source = messages(chat)
+    before = ok("/api/stats/usage")
+    partial = ok("/api/chats/fork", {"chat_id": chat, "message_id": source[1]["id"]})["id"]
+    eq(roles(partial), ["user", "assistant", "tool"], "the cut includes the tool result")
+    eq(messages(partial)[1]["tool_calls"][0]["tool_name"], "os.get_date", "copied call")
+    for _ in range(2):
+        result = ok("/api/commands/execute", {"chat_id": chat, "input": {"type": "line", "line": "/fork"}})
+        eq(result["type"], "open_chat", "command opens the new chat")
+        chat = result["chat_id"]
+        eq([m["content"] for m in messages(chat)], [m["content"] for m in source], "independent history")
+    eq(ok("/api/stats/usage"), before, "forked history costs no additional tokens")
+    script({"text": "New reply."})
+    turn(chat, "Continue")
+    assert ok("/api/stats/usage") != before, "new work in a fork counts"
+    eq(roles(partial), ["user", "assistant", "tool"], "sibling history stays unchanged")
 
 
 @scenario

@@ -405,11 +405,13 @@ arguments are validated by the host, and IDs come from the authenticated chat. R
 {"type":"text","text":"Hello!"}
 {"type":"table","columns":["File"],"rows":[["README.md"]]}
 {"type":"select","title":"Choose","options":[{"label":"Ada","selected":false,"arguments":{"name":"Ada"}}]}
+{"type":"open_chat","chat_id":42}
 ```
 
 Every row must match the column count. Each option supplies valid arguments for the same
 command. Choosing one is a separate explicit invocation. Results stay outside the model
-context and chat history.
+context and chat history. An `open_chat` result moves the client to that chat, whatever
+command produced it; built-in `/fork` uses it to land in the fork it just made.
 
 For a host call, use `input` of `{"type":"named","name":"hello.greet","arguments":{"name":"Ada"}}`
 or `{"type":"line","line":"/hello.greet Ada"}`. As with `agent.post`, plugins can target only

@@ -57,4 +57,9 @@ class CommandSelect(TypedDict):
     options: list[CommandOption]
 
 
-CommandResult = CommandText | CommandTable | CommandSelect
+class CommandOpenChat(TypedDict):
+    type: Literal["open_chat"]
+    chat_id: int
+
+
+CommandResult = CommandText | CommandTable | CommandSelect | CommandOpenChat

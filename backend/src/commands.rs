@@ -52,6 +52,8 @@ pub enum CommandResult {
     Text { text: String },
     Table { columns: Vec<String>, rows: Vec<Vec<String>> },
     Select { title: String, options: Vec<CommandOption> },
+    /// Move to another chat — the client navigates to it, whatever command produced it.
+    OpenChat { chat_id: i64 },
 }
 
 pub struct CommandContext<'a> {

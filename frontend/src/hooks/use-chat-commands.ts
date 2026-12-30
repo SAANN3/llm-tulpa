@@ -1,4 +1,5 @@
 import {useEffect, useRef, useState, type KeyboardEvent} from 'react'
+import {useNavigate} from 'react-router-dom'
 import {listCommands} from '../api/commands/list'
 import {executeCommand} from '../api/commands/execute'
 import type {CommandDefinition, CommandInput, CommandOption, CommandResult} from '../api/commands/types'
@@ -10,6 +11,7 @@ interface Response {
 }
 
 export const useChatCommands = (chatId: number | undefined, value: string, insert: (text: string) => void) => {
+    const navigate = useNavigate()
     // Match only the first word. Absolute paths and multiline messages stay ordinary drafts.
     const token = chatId != null && !value.includes('\n') ? /^\/([a-z0-9_.-]*)(?:\s|$)/.exec(value)?.[1] : undefined
     const active = token !== undefined
@@ -78,9 +80,13 @@ export const useChatCommands = (chatId: number | undefined, value: string, inser
             const result = await executeCommand(chatId, input)
             // Navigation can leave a request in flight. Its result belongs to the old chat.
             if (pending.current !== input) return
+            if (input.type === 'line') insert('')
+            if (result.type === 'open_chat') {
+                navigate(`/chat?id=${result.chat_id}`)
+                return
+            }
             setIndex(result.type === 'select' ? Math.max(0, result.options.findIndex(option => option.selected)) : 0)
             setResponse({name, result})
-            if (input.type === 'line') insert('')
         } catch (e) {
             if (pending.current === input) setError(errorReason(e, 'Command failed.'))
         } finally {

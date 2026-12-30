@@ -4,7 +4,7 @@ import ReactMarkdown from 'react-markdown'
 import type {Components} from 'react-markdown'
 import remarkBreaks from 'remark-breaks'
 import remarkGfm from 'remark-gfm'
-import {Check, ChevronDown, ChevronRight, Copy, Pencil, Reload, Trash} from 'pixelarticons/react'
+import {Check, ChevronDown, ChevronRight, Copy, GitBranch, Pencil, Reload, Trash} from 'pixelarticons/react'
 import '../styles/chat-message.scss'
 import {Attachment} from './attachment.tsx'
 import {CodeBlock} from './code-block.tsx'
@@ -42,6 +42,8 @@ export interface ChatMessageProps {
     onEdit?: () => void
     /** Set only on a message that can be deleted, together with everything after it */
     onDelete?: () => void
+    /** Set only on a finished message: forks the chat from this message into a new one */
+    onFork?: () => void
     /** The chat's newest message: its buttons always show, the others' only while the pointer is on them */
     isLast?: boolean
 }
@@ -77,6 +79,7 @@ export const ChatMessage = ({
     onRegenerate,
     onEdit,
     onDelete,
+    onFork,
     isLast = false,
 }: ChatMessageProps) => {
     const isUser = role === 'user'
@@ -200,6 +203,11 @@ export const ChatMessage = ({
                     {onDelete ? (
                         <Button className="chat-message__copy" variant="secondary" title="Delete from here" onClicked={onDelete}>
                             <Trash width={16} height={16}/>
+                        </Button>
+                    ) : null}
+                    {onFork ? (
+                        <Button className="chat-message__copy" variant="secondary" title="Fork from here" onClicked={onFork}>
+                            <GitBranch width={16} height={16}/>
                         </Button>
                     ) : null}
                 </Div>

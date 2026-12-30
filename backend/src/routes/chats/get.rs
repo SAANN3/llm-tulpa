@@ -8,7 +8,12 @@ use sea_orm::prelude::DateTimeUtc;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use crate::{routes::auth::AuthUser, services::error::ErrorService, services::tool_selection_store::ToolMode, state::AppState};
+use crate::{
+    facade::launch::ContextBook,
+    routes::auth::AuthUser,
+    services::{chat_store::Chat, error::ErrorService, tool_selection_store::ToolMode},
+    state::AppState,
+};
 
 #[derive(Deserialize, IntoParams)]
 pub(crate) struct GetChatsQuery {
@@ -60,6 +65,28 @@ pub(crate) struct ChatOut {
     pub(crate) suggestion: Option<String>,
 }
 
+impl ChatOut {
+    pub(super) fn new(chat: Chat, contexts: &ContextBook, suggestion: Option<String>) -> Self {
+        Self {
+            id: chat.id,
+            name: chat.name,
+            model: chat.model,
+            provider: chat.provider,
+            created_at: chat.created_at,
+            updated_at: chat.updated_at,
+            last_prompt_tokens: chat.last_prompt_tokens,
+            context_length: contexts.for_profile(chat.launch_profile_id),
+            folder_id: chat.folder_id,
+            parent_chat_id: chat.parent_chat_id,
+            launch_profile_id: chat.launch_profile_id,
+            tool_mode: chat.tool_mode,
+            unseen_end: chat.unseen_end,
+            think_level: chat.think_level,
+            suggestion,
+        }
+    }
+}
+
 #[derive(Serialize, ToSchema)]
 pub(crate) struct ChatListOut {
     chats: Vec<ChatOut>,
@@ -101,23 +128,7 @@ pub async fn get_chats(
         let contexts = services.launches.contexts(services.context_length).await?;
         let suggestion = services.chat_store.current_suggestion(id).await?;
 
-        return Ok(Json(GetChatsResponse::Single(ChatOut {
-            id: chat.id,
-            name: chat.name,
-            model: chat.model,
-            provider: chat.provider,
-            created_at: chat.created_at,
-            updated_at: chat.updated_at,
-            last_prompt_tokens: chat.last_prompt_tokens,
-            context_length: contexts.for_profile(chat.launch_profile_id),
-            folder_id: chat.folder_id,
-            parent_chat_id: chat.parent_chat_id,
-            launch_profile_id: chat.launch_profile_id,
-            tool_mode: chat.tool_mode,
-            unseen_end: chat.unseen_end,
-            think_level: chat.think_level,
-            suggestion,
-        })));
+        return Ok(Json(GetChatsResponse::Single(ChatOut::new(chat, &contexts, suggestion))));
     }
 
     let limit = query.limit.unwrap_or(50);
@@ -129,23 +140,7 @@ pub async fn get_chats(
     let contexts = services.launches.contexts(services.context_length).await?;
     let chats = chats
         .into_iter()
-        .map(|chat| ChatOut {
-            id: chat.id,
-            name: chat.name,
-            model: chat.model,
-            provider: chat.provider,
-            created_at: chat.created_at,
-            updated_at: chat.updated_at,
-            last_prompt_tokens: chat.last_prompt_tokens,
-            context_length: contexts.for_profile(chat.launch_profile_id),
-            folder_id: chat.folder_id,
-            parent_chat_id: chat.parent_chat_id,
-            launch_profile_id: chat.launch_profile_id,
-            tool_mode: chat.tool_mode,
-            unseen_end: chat.unseen_end,
-            think_level: chat.think_level,
-            suggestion: None,
-        })
+        .map(|chat| ChatOut::new(chat, &contexts, None))
         .collect();
 
     Ok(Json(GetChatsResponse::List(ChatListOut { chats, total })))

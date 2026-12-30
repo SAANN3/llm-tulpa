@@ -18,6 +18,7 @@ use super::edit_notes::*;
 use super::edit_summary::*;
 use super::export::*;
 use super::find::*;
+use super::fork::*;
 use super::get::*;
 use super::messages::*;
 use super::recent_models::*;
@@ -36,6 +37,7 @@ use super::unseen::*;
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/", get(get_chats).post(create_chat).delete(delete_chat))
+        .route("/fork", post(fork_chat))
         .route("/rename", post(rename_chat))
         .route("/rewind", post(rewind_chat))
         .route("/model", post(set_model))
@@ -58,13 +60,14 @@ pub fn router() -> Router<Arc<AppState>> {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(get_chats, create_chat, delete_chat, rename_chat, rewind_chat, set_model, set_profile, set_seen, get_tools, set_tools, available_tools, set_folder, get_messages, search_messages, find_chats, export_chat, recent_models, chat_context, edit_facts, edit_summary, edit_notes, unseen_chats),
+    paths(get_chats, create_chat, delete_chat, fork_chat, rename_chat, rewind_chat, set_model, set_profile, set_seen, get_tools, set_tools, available_tools, set_folder, get_messages, search_messages, find_chats, export_chat, recent_models, chat_context, edit_facts, edit_summary, edit_notes, unseen_chats),
     components(schemas(
         ToolMode,
         ChatOut,
         ChatListOut,
         GetChatsResponse,
         CreateChatRequest,
+        ForkChatRequest,
         RenameChatRequest,
         RewindChatRequest,
         RewindChatResponse,

@@ -74,21 +74,5 @@ pub async fn create_chat(
     let chat = services.agent.create_chat(auth.id, body.name, start, body.tool_mode, body.tools).await?;
     let contexts = services.launches.contexts(services.context_length).await?;
 
-    Ok(Json(ChatOut {
-        id: chat.id,
-        name: chat.name,
-        model: chat.model,
-        provider: chat.provider,
-        created_at: chat.created_at,
-        updated_at: chat.updated_at,
-        last_prompt_tokens: chat.last_prompt_tokens,
-        context_length: contexts.for_profile(chat.launch_profile_id),
-        folder_id: chat.folder_id,
-        parent_chat_id: chat.parent_chat_id,
-        launch_profile_id: chat.launch_profile_id,
-        tool_mode: chat.tool_mode,
-        unseen_end: chat.unseen_end,
-        think_level: chat.think_level,
-        suggestion: None,
-    }))
+    Ok(Json(ChatOut::new(chat, &contexts, None)))
 }
