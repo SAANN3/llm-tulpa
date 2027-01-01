@@ -29,6 +29,8 @@ struct AskQuestionArgs {
     )]
     options: Vec<AskOption>,
     #[tool(description = "If true (the default), the user can type an answer that is not one of the options.")]
+    // Consumed by ToolParams schema generation and read by the frontend directly from the call arguments.
+    #[allow(dead_code)]
     allow_custom: Option<bool>,
 }
 

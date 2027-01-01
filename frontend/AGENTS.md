@@ -26,7 +26,7 @@ Repo-wide rules and working agreement live in [`../AGENTS.md`](../AGENTS.md). Th
 - Do not change `core/` or add widgets to pages unless asked; `core/scene.ts` also drives animated backgrounds, so verify background frames remain unchanged after any `core/` edit.
 
 ## Build & UI verification
-- Run **both** `npx tsc -b` and `npm run build` (`tsc` ignores `.scss`/asset imports that can break Vite/Docker builds) and `npx oxlint` (add zero warnings to the current baseline of 3).
+- Run `./scripts/check --frontend` (runs `npx oxlint --deny-warnings`, `npx tsc -b`, and `npm run build` — `tsc` ignores `.scss`/asset imports that can break Vite/Docker builds).
 - Drive UI changes in a real browser (Playwright against a dev server on its own port or the deployed container) and inspect screenshots for visual work.
 - **Playwright tips for this UI:**
   - Launch system Chromium if Python Playwright's bundled browser mismatches: `executable_path='/usr/bin/chromium'`, `args=['--no-sandbox']`.

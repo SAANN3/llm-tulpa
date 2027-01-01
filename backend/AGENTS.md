@@ -26,7 +26,7 @@ Repo-wide rules and working agreement live in [`../AGENTS.md`](../AGENTS.md). Th
 - When changing shell/tool behavior or baked container tools, check `src/tools/os/execute_command.rs` and [`backend/TOOLS.md`](./TOOLS.md) so they stay consistent.
 
 ## Verification
-- **Compile & unit tests:** `cargo check` (add zero warnings to the current baseline of 10), then `cargo test --bin backend` (and `cargo test` in `../plugin-sdk/rust` when touching the plugin protocol/SDK).
+- **Compile & unit tests:** `./scripts/check --backend` (runs `cargo check` with 0 warnings allowed and `cargo test --bin backend`; add `--sdk` when touching the plugin protocol/SDK).
 - **End-to-end without GPU:** use `scripts/verify-env` + `scripts/fake-llama/run_scenarios.py` (see `scripts/fake-llama/README.md`). For external plugins, run `scripts/verify-examples`.
 - **Both providers:** when touching `LlmProvider` or model/runtime handling, verify both `LlamaCppProvider` (avoid evicting the user's cached prompt unless testing chat) and `OllamaService` (read-only against a real container or throwaway CPU container).
 - **Ad-hoc DB probes:** read-only checks may read the user's Postgres; anything that writes or migrates must run against a throwaway container (`docker run --rm` on `:55432`) restored from `pg_dump`. Remove temporary `temp_verify` modules and stale 300-450 MB test binaries in `backend/target/debug/deps` afterwards.

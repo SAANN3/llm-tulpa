@@ -543,14 +543,6 @@ impl PluginRegistry {
         }
     }
 
-    pub async fn get(&self, plugin_name: &str, plugin_subname: &str) -> Option<Arc<dyn Plugin>> {
-        self.entries
-            .read()
-            .await
-            .get(&Self::key(plugin_name, plugin_subname))
-            .and_then(|entry| entry.plugin.clone())
-    }
-
     /// The current instance's already-built router — see `PluginEntry::router` for why
     /// this is a cached clone rather than a fresh `plugin.api_router()` call. `None` if
     /// the plugin is unregistered, has no settings yet, or is currently disabled — a

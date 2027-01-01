@@ -44,10 +44,13 @@ pub struct AppServices {
     pub settings_store: Arc<SettingsStore>,
     pub tool_selection: Arc<ToolSelectionStore>,
     pub model_store: Arc<ModelStore>,
+    // Kept on AppServices alongside the other stores for future route handlers
+    #[allow(dead_code)]
     pub permission_store: Arc<PermissionStore>,
     pub file_store: Arc<FileStore>,
     pub blueprints: Arc<BlueprintFacade>,
     pub folder_store: Arc<FolderStore>,
+    #[allow(dead_code)]
     pub job_store: Arc<JobStore>,
     pub launch_store: Arc<LaunchStore>,
     pub preset_store: Arc<PresetStore>,

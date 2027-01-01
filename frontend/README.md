@@ -9,7 +9,6 @@ React + TypeScript UI for llm-tulpa. Talks to the backend over its REST API, not
 npm install
 cp .env.example .env
 ```
-Bun works too (`bun install`). Both `package-lock.json` and `bun.lock` are tracked so either tool installs reproducibly — the catch is that a dependency change has to be applied with both (`npm install` and `bun install`) or the two drift apart.
 `.env`'s `VITE_BACKEND_URL` only needs setting if the backend runs somewhere other than the host this page itself was loaded from — left empty, it's derived at runtime from `window.location.hostname` on port 3000, which is right for the common case (backend and frontend served from the same machine, whether that's `localhost` or a LAN IP).
 
 ## Running

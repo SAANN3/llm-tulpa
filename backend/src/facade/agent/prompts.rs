@@ -619,21 +619,31 @@ pub(super) fn subagent_job_notice(job_id: i64, prompt_preview: &str, end: Subage
 mod tests {
     use super::*;
 
+    /// True when `text` names a tool under `prefix` (e.g. `chat.remember`), not an English
+    /// sentence ending with the word `chat.` followed by whitespace.
+    fn names_tool(text: &str, prefix: &str) -> bool {
+        text.match_indices(prefix)
+            .any(|(i, _)| text[i + prefix.len()..].chars().next().is_some_and(|c| c.is_ascii_lowercase()))
+    }
+
     #[test]
     fn rules_without_tools_name_no_tool() {
         let without = default_system_prompt_without_tools();
-        for word in ["tool", "chat.", "storage.", "files.", "os.", "ui.", "attach"] {
+        for word in ["tool", "attach"] {
             assert!(!without.contains(word), "{word} is still in the prompt without tools");
+        }
+        for prefix in ["chat.", "storage.", "files.", "os.", "ui."] {
+            assert!(!names_tool(&without, prefix), "{prefix} is still in the prompt without tools");
         }
         // What stays: the instance, the tone, the date
         assert!(without.contains("private, self-hosted instance"));
         assert!(without.contains("current date/time"));
         assert!(without.len() < default_system_prompt().len() / 2, "{} of {}", without.len(), default_system_prompt().len());
-        assert!(!fold_header(false).contains("chat."));
+        assert!(!names_tool(&fold_header(false), "chat."));
         assert!(fold_header(true).contains("tool"));
-        for word in ["chat.", "storage.", "os.", "ui.", "files.get"] {
-            assert!(!default_system_prompt().contains(word), "{word} is named in the default prompt");
-            assert!(!fold_header(true).contains(word), "{word} is named in the fold header");
+        for prefix in ["chat.", "storage.", "os.", "ui.", "files."] {
+            assert!(!names_tool(&default_system_prompt(), prefix), "{prefix} is named in the default prompt");
+            assert!(!names_tool(&fold_header(true), prefix), "{prefix} is named in the fold header");
         }
     }
 

@@ -155,30 +155,6 @@ impl ChatStore {
         self.paginated_chats(query, limit, skip).await
     }
 
-    /// Same shape as `chats`, scoped to one plugin instance's chats instead.
-    pub async fn chats_by_plugin(
-        &self,
-        plugin_name: &str,
-        plugin_subname: &str,
-        limit: u64,
-        skip: u64,
-    ) -> Result<(Vec<Chat>, u64), ChatStoreErrors> {
-        let chat_ids: Vec<i64> = plugin_chats::Entity::find()
-            .filter(plugin_chats::Column::PluginName.eq(plugin_name))
-            .filter(plugin_chats::Column::PluginSubname.eq(plugin_subname))
-            .select_only()
-            .column(plugin_chats::Column::ChatId)
-            .into_tuple()
-            .all(&self.db)
-            .await?;
-
-        let query = chats::Entity::find()
-            .filter(chats::Column::IsDeleted.eq(false))
-            .filter(chats::Column::Id.is_in(chat_ids));
-
-        self.paginated_chats(query, limit, skip).await
-    }
-
     async fn paginated_chats(
         &self,
         query: Select<chats::Entity>,

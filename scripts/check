@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Single local verification gate for llm-tulpa (zero-warning policy).
+#
+#   scripts/check [--fast] [--backend] [--frontend] [--sdk] [--e2e]
+#
+# Default (no scope flags): checks backend, frontend, and plugin-sdk with zero warnings allowed.
+#   --fast      skip Rust test binaries and production Vite bundle (check + lint + tsc + Python SDK tests)
+#   --backend   run backend checks only
+#   --frontend  run frontend checks only
+#   --sdk       run plugin-sdk checks only
+#   --e2e       also run scripts/verify-examples (disposable Postgres + fake-llama scenarios)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+FAST=0
+E2E=0
+SCOPED=0
+RUN_BACKEND=0
+RUN_FRONTEND=0
+RUN_SDK=0
+
+die() { echo "check: $*" >&2; exit 1; }
+require() { command -v "$1" >/dev/null 2>&1 || die "'$1' is not installed."; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --fast) FAST=1 ;;
+        --e2e) E2E=1 ;;
+        --backend) SCOPED=1; RUN_BACKEND=1 ;;
+        --frontend) SCOPED=1; RUN_FRONTEND=1 ;;
+        --sdk) SCOPED=1; RUN_SDK=1 ;;
+        -h|--help)
+            sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *) die "unknown option: $1" ;;
+    esac
+    shift
+done
+
+if [ "$SCOPED" -eq 0 ]; then
+    RUN_BACKEND=1
+    RUN_FRONTEND=1
+    RUN_SDK=1
+fi
+
+# Runs `cargo check` without overriding RUSTFLAGS (which would invalidate every dependency build),
+# prints normal diagnostics, and fails if the package itself emits any compiler warning.
+cargo_check_no_warnings() {
+    local dir="$1"
+    shift
+    python3 - "$dir" "$@" <<'PY'
+import json, subprocess, sys
+
+cwd, *args = sys.argv[1:]
+proc = subprocess.Popen(
+    ["cargo", "check", "--message-format=json-diagnostic-rendered-ansi", *args],
+    cwd=cwd,
+    stdout=subprocess.PIPE,
+    text=True,
+)
+warnings = 0
+for line in proc.stdout:
+    try:
+        msg = json.loads(line)
+    except json.JSONDecodeError:
+        sys.stdout.write(line)
+        continue
+    if msg.get("reason") != "compiler-message":
+        continue
+    inner = msg.get("message") or {}
+    rendered = inner.get("rendered")
+    if rendered:
+        sys.stderr.write(rendered)
+    if inner.get("level") == "warning":
+        warnings += 1
+
+rc = proc.wait()
+if rc != 0:
+    sys.exit(rc)
+if warnings > 0:
+    sys.stderr.write(f"check: {warnings} Rust warning(s) in {cwd}\n")
+    sys.exit(1)
+PY
+}
+
+if [ "$RUN_BACKEND" -eq 1 ]; then
+    require cargo
+    require python3
+    echo "== backend: cargo check (0 warnings)"
+    cargo_check_no_warnings "$ROOT/backend"
+    if [ "$FAST" -eq 0 ]; then
+        echo "== backend: cargo test --bin backend"
+        (cd "$ROOT/backend" && cargo test --bin backend)
+    fi
+fi
+
+if [ "$RUN_FRONTEND" -eq 1 ]; then
+    require npx
+    require npm
+    [ -d "$ROOT/frontend/node_modules" ] || die "frontend/node_modules is missing; run 'npm install' in frontend/."
+    echo "== frontend: oxlint (--deny-warnings)"
+    (cd "$ROOT/frontend" && npx oxlint --deny-warnings)
+    echo "== frontend: tsc -b"
+    (cd "$ROOT/frontend" && npx tsc -b)
+    if [ "$FAST" -eq 0 ]; then
+        echo "== frontend: npm run build"
+        (cd "$ROOT/frontend" && npm run build)
+    fi
+fi
+
+if [ "$RUN_SDK" -eq 1 ]; then
+    require python3
+    echo "== plugin-sdk/python: unittest"
+    (cd "$ROOT/plugin-sdk/python" && python3 -m unittest discover -s tests)
+    require cargo
+    echo "== plugin-sdk/rust: cargo check (0 warnings)"
+    cargo_check_no_warnings "$ROOT/plugin-sdk/rust"
+    if [ "$FAST" -eq 0 ]; then
+        echo "== plugin-sdk/rust: cargo test"
+        (cd "$ROOT/plugin-sdk/rust" && cargo test)
+    fi
+fi
+
+if [ "$E2E" -eq 1 ]; then
+    echo "== e2e: scripts/verify-examples"
+    "$ROOT/scripts/verify-examples"
+fi
+
+echo "== check: all passed"

@@ -58,19 +58,21 @@ export const Attachment = (props: AttachmentProps) => {
     const [previewOpen, setPreviewOpen] = useState(false)
     const [file, setFile] = useState<FileOut | null>(null)
 
+    const fileId = props.kind === 'file' ? props.fileId : null
+
     useEffect(() => {
-        if (props.kind !== 'file') return
+        if (fileId == null) return
         let cancelled = false
         setFile(null)
 
-        getFile(props.fileId).then((result) => {
+        getFile(fileId).then((result) => {
             if (!cancelled) setFile(result)
         })
 
         return () => {
             cancelled = true
         }
-    }, [props.kind === 'file' ? props.fileId : null])
+    }, [fileId])
 
     const download = () => {
         if (props.kind === 'image') triggerDownload(toDataUrl(props.image), 'image.png')

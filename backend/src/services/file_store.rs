@@ -193,34 +193,6 @@ impl FileStore {
         Ok(rows.into_iter().map(FileRecord::from).collect())
     }
 
-    /// Updates the mutable, UI-facing fields of a file's row — its display name and/or
-    /// its `read_only` flag. `chat_id` and `full_path` are deliberately not editable
-    /// here: they're what identifies which physical file a row is, not display state.
-    /// `None` for either field leaves it unchanged. Errs with `NotFound` if no row has
-    /// this id.
-    pub async fn update(
-        &self,
-        id: i64,
-        file_name: Option<String>,
-        read_only: Option<bool>,
-    ) -> Result<FileRecord, FileStoreErrors> {
-        let existing = files::Entity::find_by_id(id)
-            .one(&self.db)
-            .await?
-            .ok_or(FileStoreErrors::NotFound)?;
-
-        let mut model: files::ActiveModel = existing.into();
-        if let Some(file_name) = file_name {
-            model.file_name = Set(file_name);
-        }
-        if let Some(read_only) = read_only {
-            model.read_only = Set(read_only);
-        }
-
-        let updated = model.update(&self.db).await?;
-        Ok(updated.into())
-    }
-
     /// Recheck ownership at delivery. An upload can be claimed by another chat while queued.
     pub async fn attach_to_chat(&self, id: i64, chat_id: i64, user_id: i64) -> Result<(), FileStoreErrors> {
         let changed = files::Entity::update_many()

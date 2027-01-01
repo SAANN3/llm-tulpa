@@ -42,14 +42,12 @@ HOST_UID=$(id -u) HOST_GID=$(id -g "$(whoami)") docker compose up -d --build
 - **Match the file you are editing** (indentation, semicolons, quotes, style). Never reformat unrelated code or run a formatter over whole files.
 - **ASCII only in identifiers and file names; no BOM.** Verify with `grep -rnP '[^\x00-\x7F]' <paths>` and `head -c3 file | xxd`.
 - **Comments explain WHY**, not what (races, workarounds, protocol quirks, rejected alternatives). Preserve still-true comments during refactors; do not add comments that restate code.
-- **Zero new warnings.** Current baseline: `cargo check` = 10 warnings, `npx oxlint` = 3 warnings (pre-existing). Your changes must add zero.
-- **Required build checks before claiming code compiles:**
-  - Backend: `cargo check` in `backend/`
-  - Frontend: both `npx tsc -b` and `npm run build` in `frontend/` (`tsc` does not validate `.scss`/asset imports; `npm run build` does)
+- **Zero warnings.** `scripts/check` enforces 0 warnings in Rust (`cargo check`) and frontend (`npx oxlint --deny-warnings`).
+- **Required verification gate before claiming code compiles/passes:** run `./scripts/check` (or scoped `./scripts/check --backend`, `--frontend`, `--sdk`, `--fast`). Frontend requires both `npx tsc -b` and `npm run build` (`tsc` does not validate `.scss`/asset imports; `npm run build` does).
 
 ## Verification
 Verify changes live before claiming they work; say explicitly what was not run.
-- **Unit tests:** `cargo test --bin backend` in `backend/` (permanent `#[test]` suite), `cargo test` in `plugin-sdk/rust`, `python3 -m unittest discover -s tests` in `plugin-sdk/python`. Add permanent unit tests for pure/isolated logic; delete any ad-hoc `temp_verify` probes afterwards.
+- **Single local gate:** `./scripts/check` runs `cargo check` (0 warnings), `cargo test --bin backend`, `npx oxlint --deny-warnings`, `npx tsc -b`, `npm run build`, `plugin-sdk/rust` check + tests, and `plugin-sdk/python` `unittest`. Add `--e2e` to also run `scripts/verify-examples`. Add permanent unit tests for pure/isolated logic; delete any ad-hoc `temp_verify` probes afterwards.
 - **Disposable stack (`scripts/verify-env`):** `scripts/verify-env up [--build] [--frontend]` starts isolated Postgres (:55432), backend (:3103), and optional Vite (:5174), runs first-run setup (`admin` / `admin-verify`), and seeds sample data without touching the real stack. Supports `get`, `token`, `restart`, `snapshot`/`diff`, `down`.
 - **Scripted e2e scenarios (`scripts/fake-llama/`):** drives a real backend against a scripted `llama-server` (`run_scenarios.py`) covering turns, stops, permissions, compaction, blueprints, commands, and plugins in sub-second runs. Run it after touching runner/turn/compaction/blueprints/commands and add scenarios for new behavior.
 - **External plugins:** `scripts/verify-examples` runs Python SDK tests, builds Rust examples, and runs the scenario suite against a disposable backend.

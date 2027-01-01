@@ -22,19 +22,6 @@ impl PermissionStore {
         Self { db }
     }
 
-    /// Whether a grant exists for this chat/tool pair, without fetching the scope
-    /// itself — for callers that only need a yes/no.
-    pub async fn has_scope(&self, chat_id: i64, tool_name: &str) -> Result<bool, PermissionStoreErrors> {
-        let exists = tool_permissions::Entity::find()
-            .filter(tool_permissions::Column::ChatId.eq(chat_id))
-            .filter(tool_permissions::Column::ToolName.eq(tool_name))
-            .one(&self.db)
-            .await?
-            .is_some();
-
-        Ok(exists)
-    }
-
     /// The granted scope for this chat/tool pair. Errs with `NotFound` if nothing's
     /// been granted yet — there's no default scope that would ever be more correct
     /// than "not granted".
@@ -106,17 +93,6 @@ impl PermissionStore {
         for row in rows {
             self.create_scope(to_chat_id, &row.tool_name, row.scope).await?;
         }
-        Ok(())
-    }
-
-    /// Revokes a chat's grant for a tool. Not an error if there wasn't one.
-    pub async fn delete(&self, chat_id: i64, tool_name: &str) -> Result<(), PermissionStoreErrors> {
-        tool_permissions::Entity::delete_many()
-            .filter(tool_permissions::Column::ChatId.eq(chat_id))
-            .filter(tool_permissions::Column::ToolName.eq(tool_name))
-            .exec(&self.db)
-            .await?;
-
         Ok(())
     }
 }

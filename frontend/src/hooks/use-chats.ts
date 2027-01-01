@@ -21,6 +21,10 @@ export const useChats = (onLoaded?: () => void, folderId?: number) => {
     const [total, setTotal] = useState(0)
     const [loadingMore, setLoadingMore] = useState(false)
 
+    // Kept in a ref so an inline callback passed by a caller doesn't re-trigger reload on every render
+    const onLoadedRef = useRef(onLoaded)
+    onLoadedRef.current = onLoaded
+
     // Whether the list has been read at all: a first read that failed (the backend was going away) is tried again
     // when the event stream is back
     const loadedRef = useRef(false)
@@ -30,7 +34,7 @@ export const useChats = (onLoaded?: () => void, folderId?: number) => {
                 loadedRef.current = true
                 setChats('chats' in result ? result.chats : [result])
                 setTotal('chats' in result ? result.total : 1)
-                onLoaded?.()
+                onLoadedRef.current?.()
             }, () => undefined),
         [folderId],
     )

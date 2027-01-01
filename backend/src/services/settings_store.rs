@@ -127,13 +127,6 @@ impl SettingsStore {
         Ok(self.models.resolve_default(user_id).await?)
     }
 
-    /// Whether the user has completed the minimum settings the app needs (a name and a
-    /// timezone) — used to gate the "settings configured" frontend check.
-    pub async fn is_configured(&self, user_id: i64) -> Result<bool, SettingsStoreErrors> {
-        let row = self.row(user_id).await?;
-        Ok(row.name.is_some() && row.timezone.is_some())
-    }
-
     /// Applies a partial update — only the `Some` fields are written, the rest left as-is.
     /// Supports both the wizard's incremental per-step saves and a full settings save.
     /// `active_model` registers the model (under `llm_provider`, else its current provider,

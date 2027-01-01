@@ -4,7 +4,6 @@
 
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::services::error::ErrorService;
@@ -21,7 +20,7 @@ pub struct ChatMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
     /// Populated by `chat` after decoding, from `split_thinking` — always `None` on
-    /// outgoing messages we construct ourselves (`ChatMessage::user`/`ChatMessage::tool`).
+    /// outgoing messages we construct ourselves (`ChatMessage::user`/`ChatMessage::system`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,
     /// Base64-encoded image data (no data-URL prefix) — see `ChatMessage::user_with_images`.
@@ -78,21 +77,6 @@ impl ChatMessage {
             content,
             tool_calls: None,
             tool_name: None,
-            thinking: None,
-            images: None,
-        }
-    }
-
-    /// Builds a `tool`-role message carrying a tool's result, so callers can hand `chat`
-    /// a history/new-message pair without constructing `ChatMessage` by hand.
-    /// `content` is a JSON value (a tool's result) rather than a `String` since that's
-    /// what `Tool::call_untyped` returns; the wire formats want it stringified.
-    pub fn tool(tool_name: String, content: Value) -> ChatMessage {
-        ChatMessage {
-            role: "tool".to_string(),
-            content: content.to_string(),
-            tool_calls: None,
-            tool_name: Some(tool_name),
             thinking: None,
             images: None,
         }

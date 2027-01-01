@@ -20,7 +20,6 @@ use crate::services::llm::{ChatMessage, ModelToolCall, ModelToolCallFunction};
 use crate::plugins::registry::PluginRegistry;
 use crate::services::memory_store::MemoryStore;
 use crate::services::settings_store::{CustomPrompt, SettingsStore};
-use crate::services::tool_selection_store::ToolMode;
 use crate::tools::base::Tool;
 use crate::tools::ui::attach_file::AttachFileTool;
 
@@ -492,6 +491,7 @@ impl History {
 mod tests {
     use super::*;
     use crate::services::chat_store::{ChatFacts, ToolCallOut};
+    use crate::services::tool_selection_store::ToolMode;
     use chrono::Utc;
     use serde_json::json;
 
