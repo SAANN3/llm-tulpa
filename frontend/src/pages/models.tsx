@@ -2,6 +2,7 @@ import {useState} from 'react'
 import {useNavigate, useParams} from 'react-router-dom'
 
 import '../styles/models.scss'
+import {EnginesPanel} from '../components/models/engines-panel.tsx'
 import {HfPanel} from '../components/models/hf-panel.tsx'
 import {HardwarePanel} from '../components/models/hardware-panel.tsx'
 import {ModelsPanel} from '../components/models/models-panel.tsx'
@@ -19,7 +20,7 @@ import {useModelsData} from '../hooks/use-models-data.ts'
 import {useRuntime} from '../hooks/use-runtime.ts'
 import {useGoBack} from '../hooks/use-go-back.ts'
 
-const TABS = ['Models', 'Download', 'Presets', 'Hardware', 'Ollama'] as const
+const TABS = ['Models', 'Engines', 'Download', 'Presets', 'Hardware', 'Ollama'] as const
 
 /** The models the backend runs itself: what is loaded, how each model is launched, the user's own
  * sampling presets and what the hardware looks like to llama.cpp. The tab lives in the address
@@ -37,7 +38,7 @@ const Models = () => {
     // Bumped when Ollama's address changes, so its list of models is read again from the new one
     const [ollamaKey, setOllamaKey] = useState(0)
     const {status, refresh} = useRuntime()
-    const {models, profiles, files, error, reload} = useModelsData(isOwner)
+    const {models, profiles, engines, files, error, reload} = useModelsData(isOwner)
     const changed = () => {
         void refresh()
         void reload()
@@ -62,8 +63,11 @@ const Models = () => {
 
                     {error ? <Div className="models__error">{error}</Div> : null}
                     {tab === 'Models' ? (
-                        <ModelsPanel status={status} models={models} profiles={profiles} files={files} isOwner={isOwner}
+                        <ModelsPanel status={status} models={models} profiles={profiles} engines={engines} files={files} isOwner={isOwner}
                                      onChanged={changed}/>
+                    ) : null}
+                    {tab === 'Engines' ? (
+                        <EnginesPanel status={status} engines={engines} isOwner={isOwner} onChanged={changed}/>
                     ) : null}
                     {tab === 'Download' && isOwner ? <HfPanel onDownloaded={changed}/> : null}
                     {tab === 'Download' && !isOwner ? <Label variant="secondary" text="Only the owner downloads models."/> : null}

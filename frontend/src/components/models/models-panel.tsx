@@ -1,4 +1,5 @@
 import {useState} from 'react'
+import type {Engine} from '../../api/engines/types'
 import type {LocalFile, LocalFiles} from '../../api/llm/types'
 import {createProfile} from '../../api/profiles/create'
 import {deleteProfile} from '../../api/profiles/delete'
@@ -23,6 +24,7 @@ export interface ModelsPanelProps {
     status: RuntimeStatus | null
     models: ManagedModel[]
     profiles: LaunchProfile[]
+    engines: Engine[]
     /** The `.gguf` files on disk (owner only); null for anyone else */
     files: LocalFiles | null
     isOwner: boolean
@@ -43,7 +45,7 @@ const speedLine = (t: SpeedTest): string =>
  * The models the backend runs itself, each with its launch profiles. Anyone can load a profile or
  * test its speed; the owner can also edit, add and remove profiles and register more model files.
  */
-export const ModelsPanel = ({status, models, profiles, files, isOwner, onChanged}: ModelsPanelProps) => {
+export const ModelsPanel = ({status, models, profiles, engines, files, isOwner, onChanged}: ModelsPanelProps) => {
     const [busy, setBusy] = useState<number | null>(null)
     const [message, setMessage] = useState<{ profileId: number; text: string; bad?: boolean } | null>(null)
     const [editing, setEditing] = useState<{ model: ManagedModel; profile: LaunchProfile | null } | null>(null)
@@ -224,6 +226,7 @@ export const ModelsPanel = ({status, models, profiles, files, isOwner, onChanged
                 open={editing != null}
                 modelFile={editing?.model.file ?? ''}
                 profile={editing?.profile ?? null}
+                engines={engines}
                 projectors={(files?.files ?? []).filter((f) => f.kind === 'projector').map((f) => f.path)}
                 hasMtp={editedFile?.has_mtp ?? false}
                 layers={editedFile?.block_count ?? null}

@@ -14,7 +14,10 @@ export const STACKED_INDENT = 4
 const MIN_STEP_BAR_COLS = 10
 
 export const generatedFigures = (call: CallStatus): string[] =>
-    call.generation == null ? [] : [`${formatTokenCount(call.generation.tokens)} tokens`, `${call.generation.tokens_per_second.toFixed(1)} tok/s`]
+    call.generation == null ? [] : [
+        `${formatTokenCount(call.generation.tokens)} tokens`,
+        ...(call.generation.tokens_per_second > 0 ? [`${call.generation.tokens_per_second.toFixed(1)} tok/s`] : []),
+    ]
 
 /** What a finished call came to, for the line of its step: the prompt it read and the reply it wrote, each with its speed */
 export const finishedFigures = (call: CallStatus): string[] => {
@@ -23,7 +26,11 @@ export const finishedFigures = (call: CallStatus): string[] => {
     const readSpeed = prompt != null && prompt.elapsed_ms > 0 ? ` at ${Math.round((work / prompt.elapsed_ms) * 1000)} tok/s` : ''
     return [
         work > 0 ? `${formatTokenCount(work)} read${readSpeed}` : null,
-        call.generation != null ? `${formatTokenCount(call.generation.tokens)} written at ${call.generation.tokens_per_second.toFixed(1)} tok/s` : null,
+        call.generation != null
+            ? call.generation.tokens_per_second > 0
+                ? `${formatTokenCount(call.generation.tokens)} written at ${call.generation.tokens_per_second.toFixed(1)} tok/s`
+                : `${formatTokenCount(call.generation.tokens)} written`
+            : null,
     ].filter((part) => part != null)
 }
 
@@ -41,7 +48,7 @@ export const headline = (title: string, spent: string[], call: CallStatus | null
         )
     } else {
         parts.push(...spent)
-        if (call?.generation != null) parts.push(`${call.generation.tokens_per_second.toFixed(1)} tok/s`)
+        if (call?.generation != null && call.generation.tokens_per_second > 0) parts.push(`${call.generation.tokens_per_second.toFixed(1)} tok/s`)
     }
     return parts
 }

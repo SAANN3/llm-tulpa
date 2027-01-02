@@ -27,6 +27,10 @@ export interface RuntimeStatus {
     state: RuntimeState
     profile_id: number | null
     model: string | null
+    engine_id: number | null
+    engine_name: string | null
+    engine_kind: 'builtin_llama' | 'managed_process' | 'external_url' | null
+    base_url: string | null
     /** Why it failed, or what is missing */
     detail: string | null
     pid: number | null

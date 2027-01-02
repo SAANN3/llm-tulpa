@@ -2,11 +2,13 @@ import {useState} from 'react'
 import {useNavigate} from 'react-router-dom'
 import {ChevronDown, ChevronRight} from 'pixelarticons/react'
 import {loadProfile} from '../../api/runtime/load'
+import {restartRuntime} from '../../api/runtime/restart'
 import {stopRuntime} from '../../api/runtime/stop'
 import type {RuntimeStatus} from '../../api/runtime/types'
 import {errorReason} from '../../utils/error-reason.ts'
 import {useUptime} from '../../hooks/use-uptime.ts'
 import {formatDurationShort} from '../../utils/format.ts'
+import {ConfirmPopup} from '../popups/base/confirm-popup.tsx'
 import {Button, Div, Label} from '../primitives'
 
 export interface RuntimePanelProps {
@@ -33,6 +35,8 @@ export const RuntimePanel = ({status, profileName, isOwner, defaultProfileId, on
     const navigate = useNavigate()
     const [error, setError] = useState<string | null>(null)
     const [loading, setLoading] = useState(false)
+    const [restarting, setRestarting] = useState(false)
+    const [confirmRestart, setConfirmRestart] = useState(false)
     const [detailsOpen, setDetailsOpen] = useState(false)
     const uptime = useUptime(status?.uptime_secs ?? null)
 
@@ -46,6 +50,20 @@ export const RuntimePanel = ({status, profileName, isOwner, defaultProfileId, on
             setError(errorReason(e, 'Could not stop the model server.'))
         }
         onChanged()
+    }
+
+    const onRestart = async () => {
+        setConfirmRestart(false)
+        setError(null)
+        setRestarting(true)
+        try {
+            await restartRuntime()
+        } catch (e) {
+            setError(errorReason(e, 'Could not restart the model server.'))
+        } finally {
+            setRestarting(false)
+            onChanged()
+        }
     }
 
     // Returns once the model is ready, which can take a minute; the state events refresh the panel meanwhile
@@ -92,7 +110,11 @@ export const RuntimePanel = ({status, profileName, isOwner, defaultProfileId, on
                         <Button variant="secondary" text={loading ? 'Loading…' : 'Load'} disabled={loading || defaultProfileId == null}
                                 onClicked={() => void onLoad()}/>
                     ) : null}
-                    {isOwner && status.state === 'ready' ? <Button variant="secondary" text="Stop" onClicked={() => void onStop()}/> : null}
+                    {isOwner && status.state === 'ready' ? (
+                        <Button variant="secondary" text={restarting ? 'Restarting…' : 'Restart'} disabled={restarting}
+                                onClicked={() => setConfirmRestart(true)}/>
+                    ) : null}
+                    {isOwner && status.state === 'ready' ? <Button variant="secondary" text="Stop" disabled={restarting} onClicked={() => void onStop()}/> : null}
                     {isOwner ? <Button variant="secondary" text="Log" onClicked={() => navigate('/models/log')}/> : null}
                 </Div>
             </Div>
@@ -104,11 +126,16 @@ export const RuntimePanel = ({status, profileName, isOwner, defaultProfileId, on
             {error && status.state !== 'failed' ? <Label variant="secondary" className="models__error" text={error}/> : null}
 
             <Div className={`models__runtime-details${detailsOpen ? ' models__runtime-details--open' : ''}`}>
-                {status.model ? (
+                {status.model || status.engine_name ? (
                     <Label variant="secondary" className="models__meta"
-                           text={[profileName ? `${status.model} · ${profileName}` : status.model,
-                               uptime != null ? `up ${formatDurationShort(uptime)}` : '']
-                               .filter(Boolean).join(' · ')}/>
+                           text={[
+                               status.engine_name,
+                               status.model && status.model !== status.engine_name
+                                   ? (profileName && profileName !== status.engine_name ? `${status.model} · ${profileName}` : status.model)
+                                   : profileName && profileName !== status.engine_name ? profileName : null,
+                               status.base_url && status.engine_id != null ? status.base_url : null,
+                               uptime != null ? `up ${formatDurationShort(uptime)}` : null,
+                           ].filter(Boolean).join(' · ')}/>
                 ) : null}
                 {status.state === 'ready' ? (
                     <Label variant="secondary" className="models__meta"
@@ -123,6 +150,14 @@ export const RuntimePanel = ({status, profileName, isOwner, defaultProfileId, on
                     <Label variant="secondary" className="models__meta" text={`In use by ${status.holders.join(', ')}`}/>
                 ) : null}
             </Div>
+            <ConfirmPopup
+                open={confirmRestart}
+                title="Restart the model server"
+                confirmLabel="Restart"
+                message="The loaded engine stops and starts again with the same launch. A chat in the middle of a reply has to finish first."
+                onConfirm={() => void onRestart()}
+                onClose={() => setConfirmRestart(false)}
+            />
         </Div>
     )
 };

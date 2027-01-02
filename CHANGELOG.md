@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 ### Added
+- Models → **Engines** tab for configuring custom OpenAI-compatible inference engines (`managed_process` local servers such as NoTensorStrata or vLLM, and already-running `external_url` endpoints) alongside the pinned built-in `llama.cpp` runtime and its updater. Launch profiles can select any custom engine (or create a model binding directly from the Engines tab), and Tulpa automatically swaps engines on the GPU per chat turn while respecting active turn leases, terminating managed processes as full process groups, and updating built-in `llama.cpp` without interrupting unrelated engines. Schema version 39.
 - Type `/` in a chat to browse and run commands. The composer shows argument hints, text, tables and selectable results. Use `//` to send a literal leading slash.
 - Plugins can register global and per-user chat commands with typed arguments and invoke built-in or other plugin commands in owner chats.
 - The authenticated command API lists available commands and accepts a slash command or typed named arguments. Results stay out of chat history.
@@ -17,12 +18,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `chat.remember` saves one fact the user asked to keep into the same memory a summary writes (who they are, how they like things done, or something else lasting). It only keeps a sentence that rests on their own words in that chat. The fact shows up in a new chat, and in this one after the next summary.
 - The Skills tab has a switch for each user. Off, the default, the model reads a skill into the chat, where a summary can drop it. On, opening a skill stores it in the plugin's own table and adds it to that chat's instructions, so it stays after a summary; the model re-reads the chat once when a skill is pinned or removed. A plugin's prompt section is asked for one chat, so it can differ per chat.
 - The chat header's context bar marks where the chat is summarized. Settings → Behaviour → Summarize at chooses that point: a percentage of how full the window is, or a token count kept free at the end of it (31,000 on a 100,000 window summarizes at 69,000). An account that already existed keeps 70% of the window; a new one keeps 30,000 tokens free. Schema version 35.
-- Settings → Models & keys, for the owner, has a separate llama.cpp section. It installs or replaces the build (the same choice as the setup wizard), says whether a newer release is out, and can restart the model server onto the launch it was already running.
 
 ### Changed
 - On touch-first devices, Enter starts a new line in the message box on the home page and in chats. Tap Send or press Ctrl+Enter to send.
 
 ### Fixed
+- Custom OpenAI-compatible inference engines that do not emit llama.cpp's per-token `timings` (such as NoTensorStrata, Pyroclast, vLLM, and SGLang) now still show live generation phases (`Thinking` / `Writing the reply`), token counts, live `tok/s`, and the speed graph during streaming, measure client-side TTFT/decode timings when the server omits `timings`, and recognize `delta.reasoning` as well as `delta.reasoning_content`.
 - The reconnect screen keeps your chosen animated background while the backend is offline.
 - If chat history fails to load, the chat retries even while the live reply keeps streaming. A Retry button lets you try again without refreshing the page. This also works when scrolling up to older messages.
 - Reading older messages during a run no longer jumps you to the bottom when the agent saves a reply or a tool result.
