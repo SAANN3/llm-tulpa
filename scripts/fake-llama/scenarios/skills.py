@@ -28,6 +28,17 @@ BUILT_IN_SKILLS = SkillsVariant("knowledge", "skills", "skills", "/knowledge/ski
 SKILLS_PORT = SkillsVariant("example", "skills", "example_skills", "/example/skills/", "example-skills")
 
 
+def skill_row(tab_url, row_id):
+    """Finds a skill row across the tab's sections without hardcoding the section index."""
+    for section in ok(tab_url)["sections"]:
+        for block in section["blocks"]:
+            if "rows" in block:
+                for row in block["rows"]:
+                    if row["id"] == row_id:
+                        return row
+    raise AssertionError(f"skill row {row_id!r} not found in {tab_url}")
+
+
 def both_skills_plugins(fn):
     """Registers the scenario for the built-in skills plugin under its own name, and for the example port under the same name
     with `_in_the_example_port`: the port has to behave the same, which is what makes it a port. The port's run is skipped
@@ -191,7 +202,7 @@ def a_skill_switched_off_is_hidden_from_the_model_and_kept_for_the_user(V):
     has(results[0], "not found", "skills.read does not open it")
     assert "sleeper" not in results[1], "skills.list does not show it"
     has(results[2], "turned off", "the model cannot write over it")
-    row = [r for r in ok(V.tab_url)["sections"][1]["blocks"][0]["rows"] if r["id"] == "sleeper"][0]
+    row = skill_row(V.tab_url, "sleeper")
     eq(row["switch"]["on"], False, "the user's list still shows it, off")
 
     eq(tab("enable", {"row": "sleeper", "on": True})[0], 200, "switch on")
@@ -206,7 +217,7 @@ def a_skill_switched_off_is_hidden_from_the_model_and_kept_for_the_user(V):
     results = [m["content"] for m in tool_results(mine)]
     has(results[0], "turned off", "the model turned off its own skill")
     has(results[1], "turned off by the user", "and cannot touch it once it is off")
-    row = [r for r in ok(V.tab_url)["sections"][1]["blocks"][0]["rows"] if r["id"] == "sleeper"][0]
+    row = skill_row(V.tab_url, "sleeper")
     eq(row["switch"]["on"], False, "the user sees it off")
     eq(tab("enable", {"row": "sleeper", "on": True})[0], 200, "the user turns it back on")
     on = new_chat("skill-on")
@@ -243,7 +254,7 @@ def the_model_cannot_turn_off_or_change_a_skill_the_user_added(V):
     results = [m["content"] for m in tool_results(chat)]
     has(results[0], "was added by the user", "turning it off is refused")
     has(results[1], "was added by the user", "and so is deleting it")
-    row = [r for r in ok(V.tab_url)["sections"][1]["blocks"][0]["rows"] if r["id"] == "theirs"][0]
+    row = skill_row(V.tab_url, "theirs")
     eq(row["switch"]["on"], True, "it is still on")
     eq(api("/api/plugins/tab/action", {**V.plugin, "action": "delete", "args": {"row": "theirs"}})[0], 200, "clean up")
     api("/api/plugins/enable", {**V.plugin, "enabled": False})

@@ -321,8 +321,8 @@ def the_tools_switch_is_refused_during_a_run_and_applies_after():
     eq(s["status"], "running", "state")
     eq(s["step"], 1, "step")
     assert s["call_started_at"] is not None and s["running_tool"] is None, "a model call is in flight, no tool"
-    eq(api("/api/chats/tools", {"chat_id": chat, "enabled": False})[0], 409, "the switch during a run")
+    eq(api("/api/chats/tools", {"chat_id": chat, "mode": "whitelist", "tools": []})[0], 409, "the switch during a run")
     wait_idle(chat)
-    eq(api("/api/chats/tools", {"chat_id": chat, "enabled": False})[0], 204, "the switch afterwards")
+    eq(api("/api/chats/tools", {"chat_id": chat, "mode": "whitelist", "tools": []})[0], 204, "the switch afterwards")
     turn(chat, "again")
     assert calls("main")[0]["has_tools"] and not calls("main")[1]["has_tools"], "the next request has no tools"

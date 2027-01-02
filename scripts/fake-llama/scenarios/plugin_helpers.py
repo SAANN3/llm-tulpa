@@ -53,6 +53,8 @@ for line in sys.stdin:
     i, method = m["id"], m["method"]
     if method == "tools":
         send({{"jsonrpc": "2.0", "id": i, "result": [{{"name": "scenario_{subname}.say", "description": "Says something. Use it when asked.", "parameters": []}}]}})
+    elif method == "blueprint_nodes":
+        send({{"jsonrpc": "2.0", "id": i, "result": []}})
     elif method == "call_tool":
         send({{"jsonrpc": "2.0", "id": i, "result": {{"said": "{answer}"}}}})
     else:

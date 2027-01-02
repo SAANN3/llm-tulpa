@@ -54,7 +54,7 @@ settings["plugins_dir"] = f"{work}/plugins-data"
 settings["llama_cpp"] = {"external_url": f"http://127.0.0.1:{port}"}
 json.dump(settings, open(path, "w"), indent=2)
 PY
-docker exec -i tulpa-verify-pg psql -U postgres llm_tulpa -q -c "INSERT INTO llm_models (provider_id,name) VALUES (2,'fake.gguf'); INSERT INTO launch_profiles (model_id,name,context_length) VALUES (2,'fake',40960);"
+docker exec -i tulpa-verify-pg psql -U postgres llm_tulpa -q -c "INSERT INTO llm_models (provider_id,name) VALUES (2,'fake.gguf'),(2,'fake-alt.gguf'); INSERT INTO launch_profiles (model_id,name,context_length) VALUES ((SELECT id FROM llm_models WHERE name='fake.gguf'),'fake',40960),((SELECT id FROM llm_models WHERE name='fake-alt.gguf'),'fake-alt',40960);"
 "$ROOT/scripts/verify-env" restart >/dev/null
 
 echo "== the scripted model server and the scenarios"

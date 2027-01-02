@@ -2,7 +2,6 @@
 
 from . import harness
 
-# Order matters: `blueprints_nodes` expects the Python hello-world plugin installed by `plugins_examples`.
 MODULES = (
     "turns",
     "compaction",
