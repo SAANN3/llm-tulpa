@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 ### Added
 - Models → **Engines** tab for configuring custom OpenAI-compatible inference engines (`managed_process` local servers such as NoTensorStrata or vLLM, and already-running `external_url` endpoints) alongside the pinned built-in `llama.cpp` runtime and its updater. Launch profiles can select any custom engine (or create a model binding directly from the Engines tab), and Tulpa automatically swaps engines on the GPU per chat turn while respecting active turn leases, terminating managed processes as full process groups, and updating built-in `llama.cpp` without interrupting unrelated engines. Schema version 39.
+- Usage (`/stats`) has a **1 day** period for today, alongside 7 days, 30 days and 3 months. Activity draws that day as one row of hours.
 - Type `/` in a chat to browse and run commands. The composer shows argument hints, text, tables and selectable results. Use `//` to send a literal leading slash.
 - Plugins can register global and per-user chat commands with typed arguments and invoke built-in or other plugin commands in owner chats.
 - The authenticated command API lists available commands and accepts a slash command or typed named arguments. Results stay out of chat history.

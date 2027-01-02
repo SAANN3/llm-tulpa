@@ -27,7 +27,7 @@ interface ViewProps {
     onHover: (text: string | null) => void
 }
 
-/** Seven days or fewer: a row per day, a cell per hour */
+/** A week or a single day: a row per day, a cell per hour */
 const HourGrid = ({days, onHover}: ViewProps) => {
     const max = Math.max(...days.flatMap((day) => day.hours), 1)
 

@@ -12,9 +12,10 @@ export interface RangeOption {
 }
 
 export const RANGES: RangeOption[] = [
+    {slug: '1d', label: '1 day', query: {days: 1}, heatmap: 'hours'},
     {slug: '7d', label: '7 days', query: {days: 7}, heatmap: 'hours'},
     {slug: '30d', label: '30 days', query: {days: 30}, heatmap: 'blocks'},
     {slug: '3m', label: '3 months', query: {months: 3}, heatmap: 'months'},
 ];
 
-export const DEFAULT_RANGE = RANGES[1];
+export const DEFAULT_RANGE = RANGES[2];
