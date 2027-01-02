@@ -2,149 +2,80 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBacken
 
 /// The schema version this build creates and expects. Recorded in `schema_meta`.
 ///
-/// Moving to a new version is a data-preserving step, never a wipe: add a
-/// `if current < N { ... }` block to `run_migrations` that alters the existing tables in place
-/// (inside the same transaction) and bump this constant. A database *newer* than this build is
+/// Moving to a new version is a data-preserving step, never a wipe: add `V<N>_ADDITIONS`,
+/// append `(N, V<N>_ADDITIONS)` to `UPGRADES` (used by both `create_schema` and `upgrade`
+/// inside a single transaction), and bump this constant. A database *newer* than this build is
 /// refused rather than "fixed", so an older binary can't damage data a newer one wrote.
 const SCHEMA_VERSION: i32 = 38;
+
+/// Earliest `schema_meta.version` that `upgrade` can migrate in place.
+const MIN_UPGRADABLE_VERSION: i32 = 2;
 
 /// Bumped when a release changes what the setup wizard configures. An install whose
 /// `schema_meta.setup_revision` is behind is offered the wizard again, with its current answers kept.
 pub const SETUP_REVISION: i32 = 2;
 
-/// User-owned workflow documents; scheduling state does not live in their JSON files.
-const V28_ADDITIONS: &str = "
-    CREATE TABLE IF NOT EXISTS blueprints (
-        id BIGSERIAL PRIMARY KEY,
-        user_id BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-        name TEXT NOT NULL,
-        revision BIGINT NOT NULL DEFAULT 1 CHECK (revision > 0),
-        workflow_path TEXT NOT NULL,
-        schedule JSONB NOT NULL DEFAULT '{\"type\":\"manual\"}'::jsonb,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-    );
-    CREATE INDEX IF NOT EXISTS idx_blueprints_created ON blueprints (user_id, created_at DESC, id DESC);
-    CREATE INDEX IF NOT EXISTS idx_blueprints_updated ON blueprints (user_id, updated_at DESC, id DESC);
-";
+/// The Postgres schema the pre-accounts (single-user) tables are moved into. See `stash_legacy`.
+const LEGACY_SCHEMA: &str = "legacy";
 
-const V29_ADDITIONS: &str = "
-    CREATE UNIQUE INDEX IF NOT EXISTS blueprints_identity_owner ON blueprints (id, user_id);
-    CREATE TABLE IF NOT EXISTS blueprint_runs (
-        id BIGSERIAL PRIMARY KEY,
-        blueprint_id BIGINT NOT NULL,
-        user_id BIGINT NOT NULL,
-        FOREIGN KEY (blueprint_id, user_id) REFERENCES blueprints (id, user_id) ON DELETE CASCADE,
-        revision BIGINT NOT NULL CHECK (revision > 0),
-        workflow JSONB NOT NULL,
-        state JSONB NOT NULL,
-        status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'stopping', 'completed', 'failed', 'cancelled', 'interrupted')),
-        queue_position BIGINT,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        started_at TIMESTAMPTZ,
-        finished_at TIMESTAMPTZ,
-        CHECK ((status = 'queued') = (queue_position IS NOT NULL)),
-        CONSTRAINT blueprint_queue_position UNIQUE (user_id, queue_position) DEFERRABLE INITIALLY DEFERRED
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS blueprint_one_active_run ON blueprint_runs (user_id) WHERE status IN ('running', 'stopping');
-    CREATE INDEX IF NOT EXISTS blueprint_runs_history ON blueprint_runs (blueprint_id, id DESC);
-";
+/// The tables the single-user release created, in the `public` schema. Moved as a set.
+const LEGACY_TABLES: [&str; 8] = [
+    "chats",
+    "messages",
+    "tool_calls",
+    "settings",
+    "files",
+    "tool_permissions",
+    "plugin_settings",
+    // Not in the released single-user schema, but a development database from before accounts
+    // has it, with a foreign key on `chats` — it has to move along with them.
+    "jobs",
+];
 
-const V30_ADDITIONS: &str = "
-    ALTER TABLE chats ADD COLUMN is_service BOOLEAN NOT NULL DEFAULT FALSE;
-    ALTER TABLE blueprint_runs ADD COLUMN chat_id BIGINT REFERENCES chats(id) ON DELETE SET NULL;
-    ALTER TABLE blueprint_runs DROP CONSTRAINT blueprint_runs_status_check;
-    ALTER TABLE blueprint_runs ADD CONSTRAINT blueprint_runs_status_check CHECK (status IN ('queued', 'running', 'waiting_for_permission', 'stopping', 'completed', 'failed', 'cancelled', 'interrupted'));
-    DROP INDEX blueprint_one_active_run;
-    CREATE UNIQUE INDEX blueprint_one_active_run ON blueprint_runs (user_id) WHERE status IN ('running', 'waiting_for_permission', 'stopping');
-";
-
-/// What version 34 added: the home page's greeting and placeholder are either generated or a saved line,
-/// and a prompt sent while a chat's turn is still going waits in `queued_prompts` until that turn finishes.
-const V34_ADDITIONS: &str = "
-    ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS generate_greeting BOOLEAN NOT NULL DEFAULT TRUE;
-    ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS static_greeting TEXT NOT NULL DEFAULT '';
-    ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS generate_placeholder BOOLEAN NOT NULL DEFAULT TRUE;
-    ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS static_placeholder TEXT NOT NULL DEFAULT '';
-    CREATE TABLE IF NOT EXISTS queued_prompts (
-        id BIGSERIAL PRIMARY KEY,
-        chat_id BIGINT NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
-        position INT NOT NULL,
-        prompt TEXT NOT NULL,
-        images JSONB NOT NULL DEFAULT '[]',
-        file_ids JSONB NOT NULL DEFAULT '[]',
-        think TEXT,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-    );
-    CREATE INDEX IF NOT EXISTS queued_prompts_chat ON queued_prompts (chat_id, position, id);
-";
-
-/// What version 35 added: when a chat is summarized. Existing rows keep the old 70% of the window.
-/// A row created after this version is set to a fixed token count by `SettingsStore`.
-const V35_ADDITIONS: &str = "
-    ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS fold_mode TEXT NOT NULL DEFAULT 'fraction';
-    ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS fold_fraction DOUBLE PRECISION NOT NULL DEFAULT 0.70;
-    ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS fold_tokens INT NOT NULL DEFAULT 30000;
-    ALTER TABLE user_settings DROP CONSTRAINT IF EXISTS user_settings_fold_mode_check;
-    ALTER TABLE user_settings ADD CONSTRAINT user_settings_fold_mode_check CHECK (fold_mode IN ('fraction', 'tokens'));
-";
-
-const V38_ADDITIONS: &str = "
-    ALTER TABLE messages ADD COLUMN is_fork_copy BOOLEAN NOT NULL DEFAULT FALSE;
-";
-
-const V37_ADDITIONS: &str = "
-    ALTER TABLE queued_prompts ADD COLUMN compact BOOLEAN NOT NULL DEFAULT FALSE;
-";
-
-const V36_ADDITIONS: &str = "
-    ALTER TABLE messages ADD COLUMN plugin_source TEXT;
-    ALTER TABLE queued_prompts ADD COLUMN plugin_source TEXT;
-    ALTER TABLE queued_prompts ADD COLUMN append_role TEXT
-        CHECK (append_role IN ('user', 'assistant') AND plugin_source IS NOT NULL OR append_role IS NULL);
-";
-
-const V33_ADDITIONS: &str = "
-    CREATE TABLE blueprint_variables (
-        blueprint_id BIGINT PRIMARY KEY REFERENCES blueprints(id) ON DELETE CASCADE,
-        values JSONB NOT NULL DEFAULT '{}'::jsonb
-    );
-";
-
-const V32_ADDITIONS: &str = "
-    ALTER TABLE blueprints ADD COLUMN next_due_at TIMESTAMPTZ;
-    CREATE INDEX blueprints_next_due ON blueprints (next_due_at, id) WHERE next_due_at IS NOT NULL;
-    ALTER TABLE blueprint_runs ADD COLUMN scheduled_for TIMESTAMPTZ;
-    CREATE UNIQUE INDEX blueprint_scheduled_occurrence ON blueprint_runs (blueprint_id, scheduled_for) WHERE scheduled_for IS NOT NULL;
-";
-
-const V31_ADDITIONS: &str = "
-    ALTER TABLE chats ADD COLUMN agent_policy JSONB;
-    CREATE TABLE blueprint_agent_chats (
-        blueprint_id BIGINT NOT NULL REFERENCES blueprints(id) ON DELETE CASCADE,
-        node_id TEXT NOT NULL,
-        chat_id BIGINT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
-        PRIMARY KEY (blueprint_id, node_id),
-        UNIQUE (chat_id)
-    );
-";
-
-/// The setup revision this database's owner last completed.
-pub async fn setup_revision(db: &DatabaseConnection) -> Result<i32, DbErr> {
-    let row = db
-        .query_one_raw(Statement::from_string(DbBackend::Postgres, "SELECT setup_revision FROM schema_meta WHERE id = TRUE"))
-        .await?;
-    Ok(row.map(|r| r.try_get::<i32>("", "setup_revision")).transpose()?.unwrap_or(0))
-}
-
-/// Records that the owner has been through the current setup.
-pub async fn complete_setup(db: &DatabaseConnection) -> Result<(), DbErr> {
-    db.execute_unprepared(&format!("UPDATE schema_meta SET setup_revision = {SETUP_REVISION} WHERE id = TRUE")).await?;
-    Ok(())
-}
+/// Ordered in-place schema steps applied on top of version 2. Both `create_schema` (all steps)
+/// and `upgrade` (every step newer than the database's recorded version) iterate this table in
+/// one transaction, so a fresh install and an upgraded one end up with the same schema.
+const UPGRADES: &[(i32, &str)] = &[
+    (3, V3_ADDITIONS),
+    (4, V4_ADDITIONS),
+    (5, V5_ADDITIONS),
+    (6, V6_ADDITIONS),
+    (7, V7_ADDITIONS),
+    (8, V8_ADDITIONS),
+    (9, V9_ADDITIONS),
+    (10, V10_ADDITIONS),
+    (11, V11_ADDITIONS),
+    (12, V12_ADDITIONS),
+    (13, V13_ADDITIONS),
+    (14, V14_ADDITIONS),
+    (15, V15_ADDITIONS),
+    (16, V16_ADDITIONS),
+    (17, V17_ADDITIONS),
+    (18, V18_ADDITIONS),
+    (19, V19_ADDITIONS),
+    (20, V20_ADDITIONS),
+    (21, V21_ADDITIONS),
+    (22, V22_ADDITIONS),
+    (23, V23_ADDITIONS),
+    (24, V24_ADDITIONS),
+    (25, V25_ADDITIONS),
+    (26, V26_ADDITIONS),
+    (27, V27_ADDITIONS),
+    (28, V28_ADDITIONS),
+    (29, V29_ADDITIONS),
+    (30, V30_ADDITIONS),
+    (31, V31_ADDITIONS),
+    (32, V32_ADDITIONS),
+    (33, V33_ADDITIONS),
+    (34, V34_ADDITIONS),
+    (35, V35_ADDITIONS),
+    (36, V36_ADDITIONS),
+    (37, V37_ADDITIONS),
+    (38, V38_ADDITIONS),
+];
 
 /// What version 3 added on top of version 2: the compaction key facts and the background jobs.
-/// Run by `create_schema` for a fresh database and by `upgrade_v2_to_v3` for an existing one,
+/// Run by `create_schema` for a fresh database and by `upgrade` for an existing one,
 /// so both end up with exactly the same tables. Idempotent.
 const V3_ADDITIONS: &str = "
     -- Key facts (structured, append-only): NULL until a chat's first compaction fold.
@@ -318,23 +249,6 @@ const V10_ADDITIONS: &str = "
     ALTER TABLE schema_meta ADD COLUMN IF NOT EXISTS setup_revision INT NOT NULL DEFAULT 0;
 ";
 
-/// The Postgres schema the pre-accounts (single-user) tables are moved into. See `stash_legacy`.
-const LEGACY_SCHEMA: &str = "legacy";
-
-/// The tables the single-user release created, in the `public` schema. Moved as a set.
-const LEGACY_TABLES: [&str; 8] = [
-    "chats",
-    "messages",
-    "tool_calls",
-    "settings",
-    "files",
-    "tool_permissions",
-    "plugin_settings",
-    // Not in the released single-user schema, but a development database from before accounts
-    // has it, with a foreign key on `chats` — it has to move along with them.
-    "jobs",
-];
-
 /// What version 11 added on top of version 10: the launch profile a user picked as their default, which
 /// new chats start on (their default model's first profile when it is empty).
 const V11_ADDITIONS: &str = "
@@ -454,6 +368,39 @@ const V22_ADDITIONS: &str = "
     );
 ";
 
+/// What version 23 added on top of version 22: the record of the external plugins the backend has loaded (what they are,
+/// where they came from, whether they are running and why not)
+const V23_ADDITIONS: &str = "
+    CREATE TABLE IF NOT EXISTS external_plugins (
+        name TEXT NOT NULL,
+        subname TEXT NOT NULL,
+        version TEXT,
+        kind TEXT,
+        source_type TEXT NOT NULL DEFAULT 'folder',
+        source_url TEXT,
+        source_ref TEXT,
+        source_sha256 TEXT,
+        installed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        state TEXT NOT NULL,
+        last_error TEXT,
+        PRIMARY KEY (name, subname),
+        CONSTRAINT external_plugins_state_valid CHECK (state IN ('ok', 'unavailable', 'failing', 'unloaded')),
+        CONSTRAINT external_plugins_source_valid CHECK (source_type IN ('folder', 'file', 'git'))
+    );
+";
+
+/// What version 24 added on top of version 23: the model an owner chose for a plugin's chats
+const V24_ADDITIONS: &str = "
+    CREATE TABLE IF NOT EXISTS plugin_models (
+        plugin_name TEXT NOT NULL,
+        plugin_subname TEXT NOT NULL,
+        model_id BIGINT NOT NULL REFERENCES llm_models (id) ON DELETE CASCADE,
+        launch_profile_id BIGINT REFERENCES launch_profiles (id) ON DELETE SET NULL,
+        PRIMARY KEY (plugin_name, plugin_subname)
+    );
+";
+
 /// What version 25 added on top of version 24: the thinking level a chat was last sent with, and the level a user
 /// wants a model to start on
 const V25_ADDITIONS: &str = "
@@ -501,38 +448,136 @@ const V27_ADDITIONS: &str = "
     CREATE INDEX IF NOT EXISTS tool_names_user ON tool_names (user_id);
 ";
 
-/// What version 23 added on top of version 22: the record of the external plugins the backend has loaded (what they are,
-/// where they came from, whether they are running and why not)
-const V23_ADDITIONS: &str = "
-    CREATE TABLE IF NOT EXISTS external_plugins (
+/// User-owned workflow documents; scheduling state does not live in their JSON files.
+const V28_ADDITIONS: &str = "
+    CREATE TABLE IF NOT EXISTS blueprints (
+        id BIGSERIAL PRIMARY KEY,
+        user_id BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
         name TEXT NOT NULL,
-        subname TEXT NOT NULL,
-        version TEXT,
-        kind TEXT,
-        source_type TEXT NOT NULL DEFAULT 'folder',
-        source_url TEXT,
-        source_ref TEXT,
-        source_sha256 TEXT,
-        installed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        state TEXT NOT NULL,
-        last_error TEXT,
-        PRIMARY KEY (name, subname),
-        CONSTRAINT external_plugins_state_valid CHECK (state IN ('ok', 'unavailable', 'failing', 'unloaded')),
-        CONSTRAINT external_plugins_source_valid CHECK (source_type IN ('folder', 'file', 'git'))
+        revision BIGINT NOT NULL DEFAULT 1 CHECK (revision > 0),
+        workflow_path TEXT NOT NULL,
+        schedule JSONB NOT NULL DEFAULT '{\"type\":\"manual\"}'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS idx_blueprints_created ON blueprints (user_id, created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_blueprints_updated ON blueprints (user_id, updated_at DESC, id DESC);
+";
+
+const V29_ADDITIONS: &str = "
+    CREATE UNIQUE INDEX IF NOT EXISTS blueprints_identity_owner ON blueprints (id, user_id);
+    CREATE TABLE IF NOT EXISTS blueprint_runs (
+        id BIGSERIAL PRIMARY KEY,
+        blueprint_id BIGINT NOT NULL,
+        user_id BIGINT NOT NULL,
+        FOREIGN KEY (blueprint_id, user_id) REFERENCES blueprints (id, user_id) ON DELETE CASCADE,
+        revision BIGINT NOT NULL CHECK (revision > 0),
+        workflow JSONB NOT NULL,
+        state JSONB NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'stopping', 'completed', 'failed', 'cancelled', 'interrupted')),
+        queue_position BIGINT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        started_at TIMESTAMPTZ,
+        finished_at TIMESTAMPTZ,
+        CHECK ((status = 'queued') = (queue_position IS NOT NULL)),
+        CONSTRAINT blueprint_queue_position UNIQUE (user_id, queue_position) DEFERRABLE INITIALLY DEFERRED
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS blueprint_one_active_run ON blueprint_runs (user_id) WHERE status IN ('running', 'stopping');
+    CREATE INDEX IF NOT EXISTS blueprint_runs_history ON blueprint_runs (blueprint_id, id DESC);
+";
+
+const V30_ADDITIONS: &str = "
+    ALTER TABLE chats ADD COLUMN is_service BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE blueprint_runs ADD COLUMN chat_id BIGINT REFERENCES chats(id) ON DELETE SET NULL;
+    ALTER TABLE blueprint_runs DROP CONSTRAINT blueprint_runs_status_check;
+    ALTER TABLE blueprint_runs ADD CONSTRAINT blueprint_runs_status_check CHECK (status IN ('queued', 'running', 'waiting_for_permission', 'stopping', 'completed', 'failed', 'cancelled', 'interrupted'));
+    DROP INDEX blueprint_one_active_run;
+    CREATE UNIQUE INDEX blueprint_one_active_run ON blueprint_runs (user_id) WHERE status IN ('running', 'waiting_for_permission', 'stopping');
+";
+
+const V31_ADDITIONS: &str = "
+    ALTER TABLE chats ADD COLUMN agent_policy JSONB;
+    CREATE TABLE blueprint_agent_chats (
+        blueprint_id BIGINT NOT NULL REFERENCES blueprints(id) ON DELETE CASCADE,
+        node_id TEXT NOT NULL,
+        chat_id BIGINT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        PRIMARY KEY (blueprint_id, node_id),
+        UNIQUE (chat_id)
     );
 ";
 
-/// What version 24 added on top of version 23: the model an owner chose for a plugin's chats
-const V24_ADDITIONS: &str = "
-    CREATE TABLE IF NOT EXISTS plugin_models (
-        plugin_name TEXT NOT NULL,
-        plugin_subname TEXT NOT NULL,
-        model_id BIGINT NOT NULL REFERENCES llm_models (id) ON DELETE CASCADE,
-        launch_profile_id BIGINT REFERENCES launch_profiles (id) ON DELETE SET NULL,
-        PRIMARY KEY (plugin_name, plugin_subname)
+const V32_ADDITIONS: &str = "
+    ALTER TABLE blueprints ADD COLUMN next_due_at TIMESTAMPTZ;
+    CREATE INDEX blueprints_next_due ON blueprints (next_due_at, id) WHERE next_due_at IS NOT NULL;
+    ALTER TABLE blueprint_runs ADD COLUMN scheduled_for TIMESTAMPTZ;
+    CREATE UNIQUE INDEX blueprint_scheduled_occurrence ON blueprint_runs (blueprint_id, scheduled_for) WHERE scheduled_for IS NOT NULL;
+";
+
+const V33_ADDITIONS: &str = "
+    CREATE TABLE blueprint_variables (
+        blueprint_id BIGINT PRIMARY KEY REFERENCES blueprints(id) ON DELETE CASCADE,
+        values JSONB NOT NULL DEFAULT '{}'::jsonb
     );
 ";
+
+/// What version 34 added: the home page's greeting and placeholder are either generated or a saved line,
+/// and a prompt sent while a chat's turn is still going waits in `queued_prompts` until that turn finishes.
+const V34_ADDITIONS: &str = "
+    ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS generate_greeting BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS static_greeting TEXT NOT NULL DEFAULT '';
+    ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS generate_placeholder BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS static_placeholder TEXT NOT NULL DEFAULT '';
+    CREATE TABLE IF NOT EXISTS queued_prompts (
+        id BIGSERIAL PRIMARY KEY,
+        chat_id BIGINT NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+        position INT NOT NULL,
+        prompt TEXT NOT NULL,
+        images JSONB NOT NULL DEFAULT '[]',
+        file_ids JSONB NOT NULL DEFAULT '[]',
+        think TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS queued_prompts_chat ON queued_prompts (chat_id, position, id);
+";
+
+/// What version 35 added: when a chat is summarized. Existing rows keep the old 70% of the window.
+/// A row created after this version is set to a fixed token count by `SettingsStore`.
+const V35_ADDITIONS: &str = "
+    ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS fold_mode TEXT NOT NULL DEFAULT 'fraction';
+    ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS fold_fraction DOUBLE PRECISION NOT NULL DEFAULT 0.70;
+    ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS fold_tokens INT NOT NULL DEFAULT 30000;
+    ALTER TABLE user_settings DROP CONSTRAINT IF EXISTS user_settings_fold_mode_check;
+    ALTER TABLE user_settings ADD CONSTRAINT user_settings_fold_mode_check CHECK (fold_mode IN ('fraction', 'tokens'));
+";
+
+const V36_ADDITIONS: &str = "
+    ALTER TABLE messages ADD COLUMN plugin_source TEXT;
+    ALTER TABLE queued_prompts ADD COLUMN plugin_source TEXT;
+    ALTER TABLE queued_prompts ADD COLUMN append_role TEXT
+        CHECK (append_role IN ('user', 'assistant') AND plugin_source IS NOT NULL OR append_role IS NULL);
+";
+
+const V37_ADDITIONS: &str = "
+    ALTER TABLE queued_prompts ADD COLUMN compact BOOLEAN NOT NULL DEFAULT FALSE;
+";
+
+const V38_ADDITIONS: &str = "
+    ALTER TABLE messages ADD COLUMN is_fork_copy BOOLEAN NOT NULL DEFAULT FALSE;
+";
+
+/// The setup revision this database's owner last completed.
+pub async fn setup_revision(db: &DatabaseConnection) -> Result<i32, DbErr> {
+    let row = db
+        .query_one_raw(Statement::from_string(DbBackend::Postgres, "SELECT setup_revision FROM schema_meta WHERE id = TRUE"))
+        .await?;
+    Ok(row.map(|r| r.try_get::<i32>("", "setup_revision")).transpose()?.unwrap_or(0))
+}
+
+/// Records that the owner has been through the current setup.
+pub async fn complete_setup(db: &DatabaseConnection) -> Result<(), DbErr> {
+    db.execute_unprepared(&format!("UPDATE schema_meta SET setup_revision = {SETUP_REVISION} WHERE id = TRUE")).await?;
+    Ok(())
+}
 
 /// Ensures the schema exists at `SCHEMA_VERSION`. Idempotent: at the current version it does
 /// nothing. Run once at bootstrap against a connection already pointed at the target database.
@@ -542,7 +587,8 @@ const V24_ADDITIONS: &str = "
 ///   `user_id`) → its tables are *moved*, not dropped, into a `legacy` schema and the new schema
 ///   is created next to them. There's no user to own that data yet, so it stays there until the
 ///   owner account is created, at which point `adopt_legacy_data` copies it in.
-/// - **Version 2 to 23** → upgraded in place to the current version, nothing dropped.
+/// - **Version `MIN_UPGRADABLE_VERSION` to `SCHEMA_VERSION - 1`** → upgraded in place to the
+///   current version, nothing dropped.
 /// - **Any other version** → refused with an error; nothing is touched.
 ///
 /// The whole thing runs in one transaction (Postgres DDL is transactional), so a failure leaves
@@ -567,42 +613,9 @@ pub async fn run_migrations(db: &DatabaseConnection) -> Result<(), DbErr> {
 
     match current {
         Some(SCHEMA_VERSION) => return Ok(()),
-        Some(2) => return upgrade_v2_to_v26(db).await,
-        Some(3) => return upgrade_v3_to_v26(db).await,
-        Some(4) => return upgrade_v4_to_v26(db).await,
-        Some(5) => return upgrade_v5_to_v26(db).await,
-        Some(6) => return upgrade_v6_to_v26(db).await,
-        Some(7) => return upgrade_v7_to_v26(db).await,
-        Some(8) => return upgrade_v8_to_v26(db).await,
-        Some(9) => return upgrade_v9_to_v26(db).await,
-        Some(10) => return upgrade_v10_to_v26(db).await,
-        Some(11) => return upgrade_v11_to_v26(db).await,
-        Some(12) => return upgrade_v12_to_v26(db).await,
-        Some(13) => return upgrade_v13_to_v26(db).await,
-        Some(14) => return upgrade_v14_to_v26(db).await,
-        Some(15) => return upgrade_v15_to_v26(db).await,
-        Some(16) => return upgrade_v16_to_v26(db).await,
-        Some(17) => return upgrade_v17_to_v26(db).await,
-        Some(18) => return upgrade_v18_to_v26(db).await,
-        Some(19) => return upgrade_v19_to_v26(db).await,
-        Some(20) => return upgrade_v20_to_v26(db).await,
-        Some(21) => return upgrade_v21_to_v26(db).await,
-        Some(22) => return upgrade_v22_to_v26(db).await,
-        Some(23) => return upgrade_v23_to_v26(db).await,
-        Some(24) => return upgrade_v24_to_v26(db).await,
-        Some(25) => return upgrade_v25_to_v26(db).await,
-        Some(26) => return upgrade_v26_to_v27(db).await,
-        Some(37) => return upgrade_v37_to_v38(db).await,
-        Some(36) => return upgrade_v36_to_v37(db).await,
-        Some(35) => return upgrade_v35_to_v36(db).await,
-        Some(34) => return upgrade_v34_to_v35(db).await,
-        Some(33) => return upgrade_v33_to_v34(db).await,
-        Some(32) => return upgrade_v32_to_v33(db).await,
-        Some(31) => return upgrade_v31_to_v32(db).await,
-        Some(30) => return upgrade_v30_to_v31(db).await,
-        Some(29) => return upgrade_v29_to_v30(db).await,
-        Some(28) => return upgrade_v28_to_v29(db).await,
-        Some(27) => return upgrade_v27_to_v28(db).await,
+        Some(version) if (MIN_UPGRADABLE_VERSION..SCHEMA_VERSION).contains(&version) => {
+            return upgrade(db, version).await;
+        }
         Some(other) => {
             return Err(DbErr::Custom(format!(
                 "the database is at schema version {other}, but this build understands version {SCHEMA_VERSION}; \
@@ -627,947 +640,14 @@ pub async fn run_migrations(db: &DatabaseConnection) -> Result<(), DbErr> {
     Ok(())
 }
 
-async fn upgrade_v37_to_v38(db: &DatabaseConnection) -> Result<(), DbErr> {
+/// Applies every step in `UPGRADES` newer than `from_version` and records `SCHEMA_VERSION` in one transaction.
+async fn upgrade(db: &DatabaseConnection, from_version: i32) -> Result<(), DbErr> {
     let txn = db.begin().await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
-    txn.commit().await?;
-    Ok(())
-}
-
-async fn upgrade_v36_to_v37(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
-    txn.commit().await?;
-    Ok(())
-}
-
-async fn upgrade_v35_to_v36(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
-    txn.commit().await?;
-    Ok(())
-}
-
-async fn upgrade_v34_to_v35(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
-    txn.commit().await?;
-    Ok(())
-}
-
-async fn upgrade_v33_to_v34(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
-    txn.commit().await?;
-    Ok(())
-}
-
-async fn upgrade_v32_to_v33(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
-    txn.commit().await?;
-    Ok(())
-}
-
-async fn upgrade_v31_to_v32(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
-    txn.commit().await?;
-    Ok(())
-}
-
-async fn upgrade_v30_to_v31(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
-    txn.commit().await?;
-    Ok(())
-}
-
-async fn upgrade_v29_to_v30(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
-    txn.commit().await
-}
-
-/// Version 28 → 29 adds durable blueprint runs and queue ordering.
-async fn upgrade_v28_to_v29(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
-    txn.commit().await
-}
-
-/// Version 27 → 28 adds blueprint metadata without altering existing rows.
-async fn upgrade_v27_to_v28(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
-    txn.commit().await
-}
-
-/// Version 26 → 27, in place: a tool selection (`blacklist` or `whitelist`) on chats and user settings, and the names it lists.
-async fn upgrade_v26_to_v27(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
-    txn.commit().await
-}
-
-/// Version 25 → 26, in place: adds `user_settings.suggest_next`, `chats.suggestion` and `chats.suggestion_for_message_id`. One transaction.
-async fn upgrade_v25_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
-    txn.commit().await
-}
-
-/// Version 24 → 26, in place: adds `chats.think_level` and the `model_thinking_defaults` table, and `user_settings.suggest_next`, `chats.suggestion` and `chats.suggestion_for_message_id`. One transaction.
-async fn upgrade_v24_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
-    txn.commit().await
-}
-
-/// Version 23 → 26, in place: adds the `plugin_models` table, `chats.think_level` and the `model_thinking_defaults` table, and `user_settings.suggest_next`, `chats.suggestion` and `chats.suggestion_for_message_id`. One transaction.
-async fn upgrade_v23_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
-    txn.commit().await
-}
-
-/// Version 22 → 26, in place: adds the `external_plugins` table, and the `plugin_models` table, `chats.think_level` and the `model_thinking_defaults` table, and `user_settings.suggest_next`, `chats.suggestion` and `chats.suggestion_for_message_id`. One transaction.
-async fn upgrade_v22_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE")).await?;
-    txn.commit().await
-}
-
-/// Version 21 → 26, in place: adds the `plugin_migrations` table and the `external_plugins` table, and the `plugin_models` table, `chats.think_level` and the `model_thinking_defaults` table, and `user_settings.suggest_next`, `chats.suggestion` and `chats.suggestion_for_message_id`. One transaction.
-async fn upgrade_v21_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 20 → 26, in place: adds the `user_memory` table, `user_settings.memory_*` and `chats.memory_snapshot`, and the `plugin_models` table, `chats.think_level` and the `model_thinking_defaults` table, and `user_settings.suggest_next`, `chats.suggestion` and `chats.suggestion_for_message_id`. One transaction.
-async fn upgrade_v20_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 19 → 26, in place: adds `user_settings.system_prompt_append`, and the `plugin_models` table, `chats.think_level` and the `model_thinking_defaults` table, and `user_settings.suggest_next`, `chats.suggestion` and `chats.suggestion_for_message_id`. One transaction.
-async fn upgrade_v19_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 18 → 26, in place: lets a job be a background task of the backend (`jobs.kind` = `task`), and adds `user_settings.system_prompt_append`, and the `plugin_models` table, `chats.think_level` and the `model_thinking_defaults` table, and `user_settings.suggest_next`, `chats.suggestion` and `chats.suggestion_for_message_id`. One transaction.
-async fn upgrade_v18_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 17 → 26, in place: adds `user_settings.stt_model` and `user_settings.stt_language`, what version 19 added what version 20 added what version 21 added what version 22 added and what version 23 added, and the `plugin_models` table, `chats.think_level` and the `model_thinking_defaults` table, and `user_settings.suggest_next`, `chats.suggestion` and `chats.suggestion_for_message_id`. One transaction.
-async fn upgrade_v17_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 16 → 26, in place: adds the `model_loads` table, and the `plugin_models` table, `chats.think_level` and the `model_thinking_defaults` table, and `user_settings.suggest_next`, `chats.suggestion` and `chats.suggestion_for_message_id`. One transaction.
-async fn upgrade_v16_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V17_ADDITIONS).await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 15 → 26, in place: adds `chats.unseen_end` and the `model_loads` table, and the `plugin_models` table, `chats.think_level` and the `model_thinking_defaults` table, and `user_settings.suggest_next`, `chats.suggestion` and `chats.suggestion_for_message_id`. One transaction.
-async fn upgrade_v15_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V16_ADDITIONS).await?;
-    txn.execute_unprepared(V17_ADDITIONS).await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 14 → 26, in place: adds `chats.tools_enabled`, `user_settings.use_tools`, `chats.unseen_end` and the `model_loads` table, and the `plugin_models` table, `chats.think_level` and the `model_thinking_defaults` table, and `user_settings.suggest_next`, `chats.suggestion` and `chats.suggestion_for_message_id`. One transaction.
-async fn upgrade_v14_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V15_ADDITIONS).await?;
-    txn.execute_unprepared(V16_ADDITIONS).await?;
-    txn.execute_unprepared(V17_ADDITIONS).await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 13 → 26, in place: adds `user_settings.max_turn_steps`, and the `plugin_models` table, `chats.think_level` and the `model_thinking_defaults` table, and `user_settings.suggest_next`, `chats.suggestion` and `chats.suggestion_for_message_id`. One transaction.
-async fn upgrade_v13_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V14_ADDITIONS).await?;
-    txn.execute_unprepared(V15_ADDITIONS).await?;
-    txn.execute_unprepared(V16_ADDITIONS).await?;
-    txn.execute_unprepared(V17_ADDITIONS).await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 12 → 26, in place: adds `chats.notes`, `chats.notes_pending`, `chats.cleared_up_to_message_id`, `chats.thinking_trimmed_up_to_message_id` and `user_settings.trim_old_thinking`, and what version 14 added, and the `plugin_models` table, `chats.think_level` and the `model_thinking_defaults` table, and `user_settings.suggest_next`, `chats.suggestion` and `chats.suggestion_for_message_id`. One transaction.
-async fn upgrade_v12_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V13_ADDITIONS).await?;
-    txn.execute_unprepared(V14_ADDITIONS).await?;
-    txn.execute_unprepared(V15_ADDITIONS).await?;
-    txn.execute_unprepared(V16_ADDITIONS).await?;
-    txn.execute_unprepared(V17_ADDITIONS).await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 2 → 26, in place: adds `chats.key_facts`, `jobs` table, version 4 token columns,
-/// `user_settings.system_prompt`, the `folders` table, `chats.parent_chat_id`,
-/// `user_settings.auto_confirm`, `jobs.kind`/`jobs.agent_chat_id`, the per-reply timing columns, what version 10 added, what version 11 added, what version 12 added, what version 13 added, what version 14 added what version 15 added, what version 16 added what version 17 added what version 18 added what version 19 added what version 20 added what version 21 added what version 22 added what version 23 added, and what versions 24, 25 and 26 added. One transaction.
-async fn upgrade_v2_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V3_ADDITIONS).await?;
-    txn.execute_unprepared(V4_ADDITIONS).await?;
-    txn.execute_unprepared(V5_ADDITIONS).await?;
-    txn.execute_unprepared(V6_ADDITIONS).await?;
-    txn.execute_unprepared(V7_ADDITIONS).await?;
-    txn.execute_unprepared(V8_ADDITIONS).await?;
-    txn.execute_unprepared(V9_ADDITIONS).await?;
-    txn.execute_unprepared(V10_ADDITIONS).await?;
-    txn.execute_unprepared(V11_ADDITIONS).await?;
-    txn.execute_unprepared(V12_ADDITIONS).await?;
-    txn.execute_unprepared(V13_ADDITIONS).await?;
-    txn.execute_unprepared(V14_ADDITIONS).await?;
-    txn.execute_unprepared(V15_ADDITIONS).await?;
-    txn.execute_unprepared(V16_ADDITIONS).await?;
-    txn.execute_unprepared(V17_ADDITIONS).await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 3 → 26, in place: adds `chats.last_prompt_tokens`, `messages.prompt_tokens`,
-/// `messages.eval_tokens`, `user_settings.system_prompt`, the `folders` table,
-/// `chats.parent_chat_id`, `user_settings.auto_confirm`, `jobs.kind`/`jobs.agent_chat_id`, the per-reply timing columns, what version 10 added, what version 11 added, what version 12 added, what version 13 added, what version 14 added what version 15 added, what version 16 added what version 17 added what version 18 added what version 19 added what version 20 added what version 21 added what version 22 added what version 23 added, and what versions 24, 25 and 26 added.
-async fn upgrade_v3_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V4_ADDITIONS).await?;
-    txn.execute_unprepared(V5_ADDITIONS).await?;
-    txn.execute_unprepared(V6_ADDITIONS).await?;
-    txn.execute_unprepared(V7_ADDITIONS).await?;
-    txn.execute_unprepared(V8_ADDITIONS).await?;
-    txn.execute_unprepared(V9_ADDITIONS).await?;
-    txn.execute_unprepared(V10_ADDITIONS).await?;
-    txn.execute_unprepared(V11_ADDITIONS).await?;
-    txn.execute_unprepared(V12_ADDITIONS).await?;
-    txn.execute_unprepared(V13_ADDITIONS).await?;
-    txn.execute_unprepared(V14_ADDITIONS).await?;
-    txn.execute_unprepared(V15_ADDITIONS).await?;
-    txn.execute_unprepared(V16_ADDITIONS).await?;
-    txn.execute_unprepared(V17_ADDITIONS).await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 4 → 26, in place: adds the per-user `system_prompt` column, the `folders` table,
-/// `chats.parent_chat_id`, `user_settings.auto_confirm`, `jobs.kind`/`jobs.agent_chat_id`, the per-reply timing columns, what version 10 added, what version 11 added, what version 12 added, what version 13 added, what version 14 added what version 15 added, what version 16 added what version 17 added what version 18 added what version 19 added what version 20 added what version 21 added what version 22 added what version 23 added, and what versions 24, 25 and 26 added.
-async fn upgrade_v4_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V5_ADDITIONS).await?;
-    txn.execute_unprepared(V6_ADDITIONS).await?;
-    txn.execute_unprepared(V7_ADDITIONS).await?;
-    txn.execute_unprepared(V8_ADDITIONS).await?;
-    txn.execute_unprepared(V9_ADDITIONS).await?;
-    txn.execute_unprepared(V10_ADDITIONS).await?;
-    txn.execute_unprepared(V11_ADDITIONS).await?;
-    txn.execute_unprepared(V12_ADDITIONS).await?;
-    txn.execute_unprepared(V13_ADDITIONS).await?;
-    txn.execute_unprepared(V14_ADDITIONS).await?;
-    txn.execute_unprepared(V15_ADDITIONS).await?;
-    txn.execute_unprepared(V16_ADDITIONS).await?;
-    txn.execute_unprepared(V17_ADDITIONS).await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 5 → 26, in place: adds chat folders, `chats.parent_chat_id`, `user_settings.auto_confirm`,
-/// `jobs.kind`/`jobs.agent_chat_id`, the per-reply timing columns, what version 10 added, what version 11 added, what version 12 added, what version 13 added, what version 14 added what version 15 added, what version 16 added what version 17 added what version 18 added what version 19 added what version 20 added what version 21 added what version 22 added what version 23 added, and what versions 24, 25 and 26 added.
-async fn upgrade_v5_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V6_ADDITIONS).await?;
-    txn.execute_unprepared(V7_ADDITIONS).await?;
-    txn.execute_unprepared(V8_ADDITIONS).await?;
-    txn.execute_unprepared(V9_ADDITIONS).await?;
-    txn.execute_unprepared(V10_ADDITIONS).await?;
-    txn.execute_unprepared(V11_ADDITIONS).await?;
-    txn.execute_unprepared(V12_ADDITIONS).await?;
-    txn.execute_unprepared(V13_ADDITIONS).await?;
-    txn.execute_unprepared(V14_ADDITIONS).await?;
-    txn.execute_unprepared(V15_ADDITIONS).await?;
-    txn.execute_unprepared(V16_ADDITIONS).await?;
-    txn.execute_unprepared(V17_ADDITIONS).await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 6 → 26, in place: adds `chats.parent_chat_id`, `user_settings.auto_confirm`, and
-/// `jobs.kind`/`jobs.agent_chat_id`, the per-reply timing columns, what version 10 added, what version 11 added, what version 12 added, what version 13 added, what version 14 added what version 15 added, what version 16 added what version 17 added what version 18 added what version 19 added what version 20 added what version 21 added what version 22 added what version 23 added, and what versions 24, 25 and 26 added.
-async fn upgrade_v6_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V7_ADDITIONS).await?;
-    txn.execute_unprepared(V8_ADDITIONS).await?;
-    txn.execute_unprepared(V9_ADDITIONS).await?;
-    txn.execute_unprepared(V10_ADDITIONS).await?;
-    txn.execute_unprepared(V11_ADDITIONS).await?;
-    txn.execute_unprepared(V12_ADDITIONS).await?;
-    txn.execute_unprepared(V13_ADDITIONS).await?;
-    txn.execute_unprepared(V14_ADDITIONS).await?;
-    txn.execute_unprepared(V15_ADDITIONS).await?;
-    txn.execute_unprepared(V16_ADDITIONS).await?;
-    txn.execute_unprepared(V17_ADDITIONS).await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 7 → 26, in place: adds `jobs.kind`/`jobs.agent_chat_id` the per-reply timing columns, what version 10 added, what version 11 added, what version 12 added, what version 13 added, what version 14 added what version 15 added, what version 16 added what version 17 added what version 18 added what version 19 added what version 20 added what version 21 added what version 22 added what version 23 added, and what versions 24, 25 and 26 added.
-async fn upgrade_v7_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V8_ADDITIONS).await?;
-    txn.execute_unprepared(V9_ADDITIONS).await?;
-    txn.execute_unprepared(V10_ADDITIONS).await?;
-    txn.execute_unprepared(V11_ADDITIONS).await?;
-    txn.execute_unprepared(V12_ADDITIONS).await?;
-    txn.execute_unprepared(V13_ADDITIONS).await?;
-    txn.execute_unprepared(V14_ADDITIONS).await?;
-    txn.execute_unprepared(V15_ADDITIONS).await?;
-    txn.execute_unprepared(V16_ADDITIONS).await?;
-    txn.execute_unprepared(V17_ADDITIONS).await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 11 → 26, in place: adds `sampling_presets.removed_model` what version 13 added, what version 14 added what version 15 added, what version 16 added what version 17 added what version 18 added what version 19 added what version 20 added what version 21 added what version 22 added what version 23 added, and what versions 24, 25 and 26 added.
-async fn upgrade_v11_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V12_ADDITIONS).await?;
-    txn.execute_unprepared(V13_ADDITIONS).await?;
-    txn.execute_unprepared(V14_ADDITIONS).await?;
-    txn.execute_unprepared(V15_ADDITIONS).await?;
-    txn.execute_unprepared(V16_ADDITIONS).await?;
-    txn.execute_unprepared(V17_ADDITIONS).await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 10 → 26, in place: adds `user_settings.active_profile_id` and `sampling_presets.removed_model`, what version 13 added, what version 14 added what version 15 added, what version 16 added what version 17 added what version 18 added what version 19 added what version 20 added what version 21 added what version 22 added what version 23 added, and what versions 24, 25 and 26 added.
-async fn upgrade_v10_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V11_ADDITIONS).await?;
-    txn.execute_unprepared(V12_ADDITIONS).await?;
-    txn.execute_unprepared(V13_ADDITIONS).await?;
-    txn.execute_unprepared(V14_ADDITIONS).await?;
-    txn.execute_unprepared(V15_ADDITIONS).await?;
-    txn.execute_unprepared(V16_ADDITIONS).await?;
-    txn.execute_unprepared(V17_ADDITIONS).await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 9 → 26, in place: adds the managed llama.cpp provider, launch profiles, sampling presets and
-/// their choices, `chats.launch_profile_id`, `llm_models.display_name`, `user_settings.hf_token` and
-/// `schema_meta.setup_revision`.
-async fn upgrade_v9_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V10_ADDITIONS).await?;
-    txn.execute_unprepared(V11_ADDITIONS).await?;
-    txn.execute_unprepared(V12_ADDITIONS).await?;
-    txn.execute_unprepared(V13_ADDITIONS).await?;
-    txn.execute_unprepared(V14_ADDITIONS).await?;
-    txn.execute_unprepared(V15_ADDITIONS).await?;
-    txn.execute_unprepared(V16_ADDITIONS).await?;
-    txn.execute_unprepared(V17_ADDITIONS).await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
-    txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
-        .await?;
-    txn.commit().await
-}
-
-/// Version 8 → 26, in place: adds the per-reply timing columns on `messages`,, what version 10 added, what version 11 added, what version 12 added, what version 13 added, what version 14 added what version 15 added, what version 16 added what version 17 added what version 18 added what version 19 added what version 20 added what version 21 added what version 22 added what version 23 added, and what versions 24, 25 and 26 added.
-async fn upgrade_v8_to_v26(db: &DatabaseConnection) -> Result<(), DbErr> {
-    let txn = db.begin().await?;
-    txn.execute_unprepared(V9_ADDITIONS).await?;
-    txn.execute_unprepared(V10_ADDITIONS).await?;
-    txn.execute_unprepared(V11_ADDITIONS).await?;
-    txn.execute_unprepared(V12_ADDITIONS).await?;
-    txn.execute_unprepared(V13_ADDITIONS).await?;
-    txn.execute_unprepared(V14_ADDITIONS).await?;
-    txn.execute_unprepared(V15_ADDITIONS).await?;
-    txn.execute_unprepared(V16_ADDITIONS).await?;
-    txn.execute_unprepared(V17_ADDITIONS).await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
+    for &(version, sql) in UPGRADES {
+        if version > from_version {
+            txn.execute_unprepared(sql).await?;
+        }
+    }
     txn.execute_unprepared(&format!("UPDATE schema_meta SET version = {SCHEMA_VERSION} WHERE id = TRUE"))
         .await?;
     txn.commit().await
@@ -1748,42 +828,9 @@ async fn create_schema(txn: &DatabaseTransaction) -> Result<(), DbErr> {
         ",
     )
     .await?;
-    txn.execute_unprepared(V3_ADDITIONS).await?;
-    txn.execute_unprepared(V4_ADDITIONS).await?;
-    txn.execute_unprepared(V5_ADDITIONS).await?;
-    txn.execute_unprepared(V6_ADDITIONS).await?;
-    txn.execute_unprepared(V7_ADDITIONS).await?;
-    txn.execute_unprepared(V8_ADDITIONS).await?;
-    txn.execute_unprepared(V9_ADDITIONS).await?;
-    txn.execute_unprepared(V10_ADDITIONS).await?;
-    txn.execute_unprepared(V11_ADDITIONS).await?;
-    txn.execute_unprepared(V12_ADDITIONS).await?;
-    txn.execute_unprepared(V13_ADDITIONS).await?;
-    txn.execute_unprepared(V14_ADDITIONS).await?;
-    txn.execute_unprepared(V15_ADDITIONS).await?;
-    txn.execute_unprepared(V16_ADDITIONS).await?;
-    txn.execute_unprepared(V17_ADDITIONS).await?;
-    txn.execute_unprepared(V18_ADDITIONS).await?;
-    txn.execute_unprepared(V19_ADDITIONS).await?;
-    txn.execute_unprepared(V20_ADDITIONS).await?;
-    txn.execute_unprepared(V21_ADDITIONS).await?;
-    txn.execute_unprepared(V22_ADDITIONS).await?;
-    txn.execute_unprepared(V23_ADDITIONS).await?;
-    txn.execute_unprepared(V24_ADDITIONS).await?;
-    txn.execute_unprepared(V25_ADDITIONS).await?;
-    txn.execute_unprepared(V26_ADDITIONS).await?;
-    txn.execute_unprepared(V27_ADDITIONS).await?;
-    txn.execute_unprepared(V28_ADDITIONS).await?;
-    txn.execute_unprepared(V29_ADDITIONS).await?;
-    txn.execute_unprepared(V30_ADDITIONS).await?;
-    txn.execute_unprepared(V31_ADDITIONS).await?;
-    txn.execute_unprepared(V32_ADDITIONS).await?;
-    txn.execute_unprepared(V33_ADDITIONS).await?;
-    txn.execute_unprepared(V34_ADDITIONS).await?;
-    txn.execute_unprepared(V35_ADDITIONS).await?;
-    txn.execute_unprepared(V36_ADDITIONS).await?;
-    txn.execute_unprepared(V37_ADDITIONS).await?;
-    txn.execute_unprepared(V38_ADDITIONS).await?;
+    for &(_, sql) in UPGRADES {
+        txn.execute_unprepared(sql).await?;
+    }
     Ok(())
 }
 
@@ -1992,4 +1039,19 @@ pub async fn adopt_legacy_data(db: &DatabaseConnection, owner_id: i64, default_m
 
     txn.commit().await?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upgrades_table_covers_every_version_in_order() {
+        let versions: Vec<i32> = UPGRADES.iter().map(|&(v, _)| v).collect();
+        let expected: Vec<i32> = ((MIN_UPGRADABLE_VERSION + 1)..=SCHEMA_VERSION).collect();
+        assert_eq!(versions, expected);
+        for &(version, sql) in UPGRADES {
+            assert!(!sql.trim().is_empty(), "UPGRADES entry for v{version} is empty");
+        }
+    }
 }
