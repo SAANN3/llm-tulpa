@@ -162,9 +162,9 @@ impl LlamaInstaller {
 
     async fn run(&self, request: &InstallRequest, os: &str, arch: &str, build: &str) -> Result<(), String> {
         // The binary is about to be replaced
-        if !self.runtime.is_external() {
-            self.runtime.stop().await.map_err(|e| e.message.unwrap_or_default())?;
-        }
+        // Stop the built-in llama-server before overwriting its binary; custom engines (e.g. Strata
+        // or vLLM) run their own binaries and don't need to be interrupted.
+        self.runtime.stop_if_builtin().await.map_err(|e| e.message.unwrap_or_default())?;
         if request.channel == Channel::Custom {
             return self.use_custom(request.custom_path.as_deref().unwrap_or_default()).await;
         }

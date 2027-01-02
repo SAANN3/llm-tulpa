@@ -24,6 +24,8 @@ const NAME_UNIQUE: &str = "launch_profiles_name_unique";
 pub struct LaunchProfile {
     pub id: i64,
     pub model_id: i64,
+    /// `None` uses the built-in managed `llama.cpp` server; `Some(id)` selects an `engines` row.
+    pub engine_id: Option<i64>,
     pub name: String,
     /// A projector file in the model folder, giving the model vision
     pub mmproj_file: Option<String>,
@@ -52,6 +54,7 @@ impl From<launch_profiles::Model> for LaunchProfile {
         Self {
             id: m.id,
             model_id: m.model_id,
+            engine_id: m.engine_id,
             name: m.name,
             mmproj_file: m.mmproj_file,
             mmproj_gpu: m.mmproj_gpu,
@@ -73,6 +76,7 @@ impl From<launch_profiles::Model> for LaunchProfile {
 /// What a request may set on a profile: everything but its ids and timestamps.
 #[derive(Clone, Debug)]
 pub struct LaunchInput {
+    pub engine_id: Option<i64>,
     pub name: String,
     pub mmproj_file: Option<String>,
     pub mmproj_gpu: bool,
@@ -94,6 +98,7 @@ impl Default for LaunchInput {
     /// 8-bit KV cache, and MTP drafting when the file supports it.
     fn default() -> Self {
         Self {
+            engine_id: None,
             name: "Default".to_string(),
             mmproj_file: None,
             mmproj_gpu: true,
@@ -295,6 +300,7 @@ impl LaunchStore {
         input.validate()?;
         let row = launch_profiles::ActiveModel {
             model_id: Set(model_id),
+            engine_id: Set(input.engine_id),
             name: Set(input.name.trim().to_string()),
             mmproj_file: Set(input.mmproj_file),
             mmproj_gpu: Set(input.mmproj_gpu),
@@ -322,6 +328,7 @@ impl LaunchStore {
         self.get(id).await?;
         let row = launch_profiles::ActiveModel {
             id: Set(id),
+            engine_id: Set(input.engine_id),
             name: Set(input.name.trim().to_string()),
             mmproj_file: Set(input.mmproj_file),
             mmproj_gpu: Set(input.mmproj_gpu),

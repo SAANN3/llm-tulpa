@@ -214,15 +214,106 @@ pub struct Sampling {
     pub seed: Option<i64>,
 }
 
+/// Which inference engine runs a [`LaunchRequest`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum EngineSpec {
+    /// Built-in managed `llama-server` installed via `LlamaInstaller`.
+    #[default]
+    BuiltinLlama,
+    /// Owner-configured local OpenAI-compatible server spawned and stopped by Tulpa in its own
+    /// process group.
+    ManagedProcess {
+        engine_id: i64,
+        engine_name: String,
+        command: Vec<String>,
+        working_dir: std::path::PathBuf,
+        env: std::collections::BTreeMap<String, String>,
+        base_url: String,
+        health_path: String,
+        startup_timeout_secs: u64,
+        stop_grace_secs: u64,
+        model_name: String,
+        context_length: Option<u64>,
+        supports_vision: bool,
+    },
+    /// Owner-configured already-running OpenAI-compatible HTTP endpoint; Tulpa checks health and
+    /// routes requests to it without spawning or killing any process.
+    ExternalUrl {
+        engine_id: i64,
+        engine_name: String,
+        base_url: String,
+        health_path: String,
+        model_name: String,
+        context_length: Option<u64>,
+        supports_vision: bool,
+    },
+}
+
+impl EngineSpec {
+    pub fn id(&self) -> Option<i64> {
+        match self {
+            Self::BuiltinLlama => None,
+            Self::ManagedProcess { engine_id, .. } | Self::ExternalUrl { engine_id, .. } => Some(*engine_id),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::BuiltinLlama => "Built-in llama.cpp",
+            Self::ManagedProcess { engine_name, .. } | Self::ExternalUrl { engine_name, .. } => engine_name,
+        }
+    }
+
+    pub fn kind_str(&self) -> &'static str {
+        match self {
+            Self::BuiltinLlama => "builtin_llama",
+            Self::ManagedProcess { .. } => "managed_process",
+            Self::ExternalUrl { .. } => "external_url",
+        }
+    }
+
+    pub fn custom_base_url(&self) -> Option<&str> {
+        match self {
+            Self::BuiltinLlama => None,
+            Self::ManagedProcess { base_url, .. } | Self::ExternalUrl { base_url, .. } => Some(base_url.as_str()),
+        }
+    }
+
+    pub fn wire_model_override(&self) -> Option<&str> {
+        let name = match self {
+            Self::BuiltinLlama => "",
+            Self::ManagedProcess { model_name, .. } | Self::ExternalUrl { model_name, .. } => model_name.as_str(),
+        };
+        (!name.is_empty()).then_some(name)
+    }
+
+    pub fn context_length(&self) -> Option<u64> {
+        match self {
+            Self::BuiltinLlama => None,
+            Self::ManagedProcess { context_length, .. } | Self::ExternalUrl { context_length, .. } => *context_length,
+        }
+    }
+
+    pub fn supports_vision(&self) -> Option<bool> {
+        match self {
+            Self::BuiltinLlama => None,
+            Self::ManagedProcess { supports_vision, .. } | Self::ExternalUrl { supports_vision, .. } => Some(*supports_vision),
+        }
+    }
+}
+
 /// A model server configuration a caller needs running: the launch profile, the model file it
-/// applies to, and who is asking (named in the message another user gets when this one has the
-/// server busy).
+/// applies to, the engine that runs it, and who is asking (named in the message another user gets
+/// when this one has the server busy).
 #[derive(Clone, Debug)]
 pub struct LaunchRequest {
     pub profile: crate::services::launch_store::LaunchProfile,
+    /// The model identifier stored in `llm_models.name` (relative GGUF path, HF repo, or custom id)
+    pub model_name: String,
     pub model_file: std::path::PathBuf,
     /// The model folder, which a profile's projector file is relative to
     pub model_root: std::path::PathBuf,
+    pub engine: EngineSpec,
     pub holder: String,
 }
 

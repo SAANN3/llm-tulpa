@@ -48,6 +48,12 @@ pub async fn create_profile(
         .remove(&body.model_id)
         .ok_or_else(|| ErrorService::new(StatusCode::NOT_FOUND, "no such model"))?;
 
-    let profile = services.launch_store.create(model.id, body.settings.over(LaunchInput::default())).await?;
-    Ok((StatusCode::CREATED, Json(LaunchProfileOut::new(profile, model.name, model.provider))))
+    let input = body.settings.over(LaunchInput::default());
+    let engine_name = match input.engine_id {
+        Some(engine_id) => Some(services.engine_store.get(engine_id).await?.name),
+        None => None,
+    };
+
+    let profile = services.launch_store.create(model.id, input).await?;
+    Ok((StatusCode::CREATED, Json(LaunchProfileOut::new(profile, model.name, model.provider, engine_name))))
 }

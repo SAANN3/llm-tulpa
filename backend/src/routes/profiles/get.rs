@@ -46,11 +46,17 @@ pub async fn get_profiles(
     model_ids.dedup();
     let models = services.model_store.get_many(&model_ids).await?;
 
+    let mut engine_ids: Vec<i64> = profiles.iter().filter_map(|p| p.engine_id).collect();
+    engine_ids.sort_unstable();
+    engine_ids.dedup();
+    let engines = services.engine_store.get_many(&engine_ids).await?;
+
     let profiles = profiles
         .into_iter()
         .filter_map(|profile| {
             let model = models.get(&profile.model_id)?;
-            Some(LaunchProfileOut::new(profile, model.name.clone(), model.provider.clone()))
+            let engine_name = profile.engine_id.and_then(|id| engines.get(&id)).map(|e| e.name.clone());
+            Some(LaunchProfileOut::new(profile, model.name.clone(), model.provider.clone(), engine_name))
         })
         .collect();
     Ok(Json(ProfilesOut { profiles }))

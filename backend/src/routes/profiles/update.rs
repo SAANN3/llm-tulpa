@@ -44,6 +44,12 @@ pub async fn update_profile(
         .remove(&current.model_id)
         .ok_or_else(|| ErrorService::new(StatusCode::NOT_FOUND, "no such model"))?;
 
-    let updated = services.launch_store.update(body.id, body.settings.over(current.into())).await?;
-    Ok(Json(LaunchProfileOut::new(updated, model.name, model.provider)))
+    let input = body.settings.over(current.into());
+    let engine_name = match input.engine_id {
+        Some(engine_id) => Some(services.engine_store.get(engine_id).await?.name),
+        None => None,
+    };
+
+    let updated = services.launch_store.update(body.id, input).await?;
+    Ok(Json(LaunchProfileOut::new(updated, model.name, model.provider, engine_name)))
 }

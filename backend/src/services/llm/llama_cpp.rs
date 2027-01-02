@@ -20,6 +20,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use futures_util::StreamExt;
@@ -52,7 +53,6 @@ pub struct LlamaCppProvider {
     /// the server running.
     model_dir: Arc<ModelFolder>,
     client: reqwest::Client,
-    base_url: String,
     budget: OutputBudget,
     prefix_watch: PrefixWatch,
 }
@@ -60,21 +60,25 @@ pub struct LlamaCppProvider {
 impl LlamaCppProvider {
     /// `default_context` is the context window used to cap a reply when a call doesn't name the
     /// model's own (`CallParams::context_length`).
-    pub fn new(runtime: Arc<LlamaRuntime>, model_dir: Arc<ModelFolder>, base_url: impl Into<String>, default_context: u64) -> Self {
+    pub fn new(runtime: Arc<LlamaRuntime>, model_dir: Arc<ModelFolder>, default_context: u64) -> Self {
         Self {
             runtime,
             model_dir,
             // No client-wide timeout: each request carries one scaled to its own reply-length cap.
             client: reqwest::Client::builder().build().expect("failed to build llama.cpp http client"),
-            base_url: base_url.into(),
             budget: OutputBudget::new(default_context),
             prefix_watch: PrefixWatch::default(),
         }
     }
 
+    fn base_url(&self) -> String {
+        self.runtime.active_base_url()
+    }
+
     /// Sends one `/v1/chat/completions` request and returns the decoded reply.
     async fn complete(&self, payload: Value, num_predict: i32) -> Result<CompletionResponse, LlmErrors> {
-        let url = format!("{}/v1/chat/completions", self.base_url);
+        let url = format!("{}/v1/chat/completions", self.base_url());
+        let started_at = Instant::now();
         tracing::info!("calling llama-server /v1/chat/completions");
         let res = self
             .client
@@ -96,7 +100,16 @@ impl LlamaCppProvider {
             tracing::error!(%status, body, "llama-server /v1/chat/completions returned a non-success status");
             return Err(LlmErrors::UnexpectedStatus(PROVIDER, status, body));
         }
-        let decoded: CompletionResponse = decode_response(res).await?;
+        let mut decoded: CompletionResponse = decode_response(res).await?;
+        // OpenAI-compatible engines that omit llama.cpp's `timings` still have a wall-clock reply time.
+        if decoded.timings.as_ref().and_then(|t| t.predicted_ms).is_none()
+            && decoded.usage.as_ref().and_then(|u| u.completion_tokens).is_some_and(|n| n > 0)
+        {
+            let elapsed_ms = started_at.elapsed().as_secs_f64() * 1000.0;
+            if elapsed_ms > 0.0 {
+                decoded.timings.get_or_insert_with(Timings::default).predicted_ms = Some(elapsed_ms);
+            }
+        }
         log_metrics(&decoded);
         Ok(decoded)
     }
@@ -107,7 +120,8 @@ impl LlamaCppProvider {
     /// only how the answer travels differs.
     async fn complete_streaming(&self, mut payload: Value, num_predict: i32, on_piece: OnPiece<'_>) -> Result<CompletionResponse, LlmErrors> {
         stream_flags(&mut payload);
-        let url = format!("{}/v1/chat/completions", self.base_url);
+        let url = format!("{}/v1/chat/completions", self.base_url());
+        let started_at = Instant::now();
         tracing::info!("calling llama-server /v1/chat/completions (streamed)");
         let res = self
             .client
@@ -127,7 +141,7 @@ impl LlamaCppProvider {
             return Err(LlmErrors::UnexpectedStatus(PROVIDER, status, body));
         }
 
-        let mut assembled = StreamedReply::default();
+        let mut assembled = StreamedReply::new(started_at);
         // Bytes, not text, until a whole line is in: a character can be split between two network chunks
         let mut pending: Vec<u8> = Vec::new();
         let mut body = res.bytes_stream();
@@ -155,7 +169,7 @@ impl LlamaCppProvider {
     }
 
     async fn get_text(&self, path: &str, timeout_secs: u64) -> Result<String, LlmErrors> {
-        let url = format!("{}{path}", self.base_url);
+        let url = format!("{}{path}", self.base_url());
         let res = self
             .client
             .get(&url)
@@ -243,7 +257,8 @@ impl LlmProvider for LlamaCppProvider {
         let num_predict = params.max_reply_tokens.map_or(num_predict, |cap| num_predict.min(cap));
         self.prefix_watch.check(model, &definitions, &messages);
 
-        let payload = build_payload(model, openai_messages(&messages), think, num_predict, definitions.as_deref(), &params.sampling);
+        let wire_model = self.runtime.active_wire_model(model);
+        let payload = build_payload(&wire_model, openai_messages(&messages), think, num_predict, definitions.as_deref(), &params.sampling);
         let decoded = match on_piece {
             Some(on_piece) => self.complete_streaming(payload, num_predict, on_piece).await?,
             None => self.complete(payload, num_predict).await?,
@@ -262,7 +277,8 @@ impl LlmProvider for LlamaCppProvider {
         let num_predict = self.budget.for_generate(&prompt, params.context_length);
         let messages = vec![json!({"role": "user", "content": prompt})];
         let think = Some(ThinkChoice::Enabled(think.unwrap_or(true)));
-        let decoded = self.complete(build_payload(model, messages, think, num_predict, None, &params.sampling), num_predict).await?;
+        let wire_model = self.runtime.active_wire_model(model);
+        let decoded = self.complete(build_payload(&wire_model, messages, think, num_predict, None, &params.sampling), num_predict).await?;
 
         let message = decoded.choices.into_iter().next().map(|c| c.message).unwrap_or_default();
         let (thinking, response) =
@@ -288,9 +304,13 @@ impl LlmProvider for LlamaCppProvider {
         }
     }
 
-    /// What the server's `/props` says it was started with: it takes images only when a projector was loaded.
+    /// What the server's `/props` says it was started with, falling back to the active custom
+    /// engine's declared `supports_vision` flag when `/props` is absent.
     async fn accepts_images(&self, _model: &str) -> Option<bool> {
-        self.props().await.ok()?.modalities?.vision
+        if let Some(vision) = self.props().await.ok().and_then(|p| p.modalities).and_then(|m| m.vision) {
+            return Some(vision);
+        }
+        self.runtime.active_engine().and_then(|e| e.supports_vision())
     }
 
     /// The one model a running llama-server serves: it has no registry to list.
@@ -306,10 +326,28 @@ impl LlmProvider for LlamaCppProvider {
     }
 
     /// What the server has loaded (always exactly its one model while it runs), its context, and what
-    /// it has done since it started. `/slots` and `/metrics` are optional on the server's side, so each
-    /// is skipped when it isn't served rather than failing the call.
+    /// it has done since it started. `/slots`, `/metrics`, and (for custom OpenAI-compatible engines)
+    /// `/props` are optional on the server's side and degrade gracefully when absent.
     async fn running_models(&self) -> Result<RunningModels, LlmErrors> {
-        let props = self.props().await?;
+        let props = match self.props().await {
+            Ok(props) => props,
+            Err(err) => {
+                if let Some(engine) = self.runtime.active_engine().filter(|e| !matches!(e, super::types::EngineSpec::BuiltinLlama)) {
+                    let name = engine.wire_model_override().unwrap_or_else(|| engine.name()).to_string();
+                    return Ok(RunningModels {
+                        models: vec![RunningModel {
+                            name,
+                            size: None,
+                            size_vram: None,
+                            expires_at: None,
+                            context_length: engine.context_length(),
+                        }],
+                        llama_server: None,
+                    });
+                }
+                return Err(err);
+            }
+        };
         let name = props.model_file().unwrap_or_else(|| "local".to_string());
         let context_length = props.default_generation_settings.as_ref().and_then(|g| g.n_ctx);
 
@@ -493,7 +531,7 @@ struct Choice {
 struct WireMessage {
     #[serde(default)]
     content: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "reasoning")]
     reasoning_content: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<WireToolCall>>,
@@ -552,7 +590,7 @@ struct StreamChoice {
 struct StreamDelta {
     #[serde(default)]
     content: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "reasoning")]
     reasoning_content: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<StreamToolCall>>,
@@ -579,7 +617,6 @@ struct StreamFunction {
 }
 
 /// A streamed reply put back together, piece by piece
-#[derive(Default)]
 struct StreamedReply {
     content: String,
     reasoning: String,
@@ -588,9 +625,37 @@ struct StreamedReply {
     finish_reason: Option<String>,
     usage: Option<Usage>,
     timings: Option<Timings>,
+    /// Client-side clock used as fallback when an engine does not send llama.cpp's per-token `timings`.
+    started_at: Instant,
+    first_token_at: Option<Instant>,
+    saw_server_live_timings: bool,
+    fallback_deltas: u64,
+    fallback_chars: usize,
+}
+
+impl Default for StreamedReply {
+    fn default() -> Self {
+        Self::new(Instant::now())
+    }
 }
 
 impl StreamedReply {
+    fn new(started_at: Instant) -> Self {
+        Self {
+            content: String::new(),
+            reasoning: String::new(),
+            tool_calls: Vec::new(),
+            finish_reason: None,
+            usage: None,
+            timings: None,
+            started_at,
+            first_token_at: None,
+            saw_server_live_timings: false,
+            fallback_deltas: 0,
+            fallback_chars: 0,
+        }
+    }
+
     fn add(&mut self, chunk: StreamChunk, on_piece: OnPiece<'_>) {
         if let Some(progress) = chunk.prompt_progress {
             on_piece(ReplyPiece::Prompt(PromptProgress {
@@ -600,16 +665,30 @@ impl StreamedReply {
                 elapsed_ms: progress.time_ms,
             }));
         }
-        // The speed so far comes with every chunk of the reply; a chunk before the first token has none to report
+        // llama.cpp sends `timings` on every chunk when `timings_per_token: true`; other OpenAI-compatible
+        // servers (NoTensorStrata, Pyroclast, vLLM, SGLang) omit per-chunk timings or only send them at the end.
+        let mut has_server_gen = false;
         if let Some(Timings { predicted_n: Some(tokens @ 1..), predicted_per_second: Some(tokens_per_second), .. }) = chunk.timings {
-            on_piece(ReplyPiece::Generation(Generation { tokens, tokens_per_second }));
+            if tokens_per_second.is_finite() {
+                has_server_gen = true;
+                if chunk.choices.iter().all(|c| c.finish_reason.is_none()) {
+                    self.saw_server_live_timings = true;
+                }
+                on_piece(ReplyPiece::Generation(Generation { tokens, tokens_per_second }));
+            }
         }
+        let mut had_delta = false;
+        let mut delta_chars = 0usize;
         for choice in chunk.choices {
             if let Some(text) = choice.delta.reasoning_content.filter(|t| !t.is_empty()) {
+                had_delta = true;
+                delta_chars += text.chars().count();
                 self.reasoning.push_str(&text);
                 on_piece(ReplyPiece::Thinking(text));
             }
             if let Some(text) = choice.delta.content.filter(|t| !t.is_empty()) {
+                had_delta = true;
+                delta_chars += text.chars().count();
                 self.content.push_str(&text);
                 on_piece(ReplyPiece::Text(text));
             }
@@ -623,15 +702,36 @@ impl StreamedReply {
                 }
                 if let Some(function) = call.function {
                     if let Some(name) = function.name {
+                        if !name.is_empty() {
+                            had_delta = true;
+                            delta_chars += name.chars().count();
+                        }
                         entry.1.push_str(&name);
                     }
                     if let Some(arguments) = function.arguments {
+                        if !arguments.is_empty() {
+                            had_delta = true;
+                            delta_chars += arguments.chars().count();
+                        }
                         entry.2.push_str(&arguments);
                     }
                 }
             }
             if choice.finish_reason.is_some() {
                 self.finish_reason = choice.finish_reason;
+            }
+        }
+        if had_delta {
+            let first_at = *self.first_token_at.get_or_insert_with(Instant::now);
+            self.fallback_deltas += 1;
+            self.fallback_chars += delta_chars;
+            if !has_server_gen && !self.saw_server_live_timings {
+                // One SSE delta is ~1 token on single-token servers (Pyroclast, vLLM), while speculative
+                // or batched servers (NoTensorStrata DFlash2) can pack several tokens per delta (~4 chars/tok).
+                let tokens = self.fallback_deltas.max((self.fallback_chars / 4) as u64).max(1);
+                let elapsed = first_at.elapsed().as_secs_f64();
+                let tokens_per_second = if tokens >= 2 && elapsed >= 0.05 { (tokens - 1) as f64 / elapsed } else { 0.0 };
+                on_piece(ReplyPiece::Generation(Generation { tokens, tokens_per_second }));
             }
         }
         if chunk.usage.is_some() {
@@ -644,6 +744,28 @@ impl StreamedReply {
 
     /// The reply as the non-streamed answer would have carried it
     fn into_response(self) -> CompletionResponse {
+        let finished_at = Instant::now();
+        let fallback_tokens = (self.fallback_deltas > 0).then(|| self.fallback_deltas.max((self.fallback_chars / 4) as u64).max(1));
+
+        let mut usage = self.usage;
+        if usage.as_ref().and_then(|u| u.completion_tokens).is_none() {
+            if let Some(tokens) = fallback_tokens {
+                usage.get_or_insert_with(Usage::default).completion_tokens = Some(tokens);
+            }
+        }
+
+        let mut timings = self.timings;
+        if let Some(first_at) = self.first_token_at {
+            let ttft_ms = first_at.saturating_duration_since(self.started_at).as_secs_f64() * 1000.0;
+            let decode_ms = finished_at.saturating_duration_since(first_at).as_secs_f64() * 1000.0;
+            if timings.as_ref().and_then(|t| t.prompt_ms).is_none() && ttft_ms > 0.0 {
+                timings.get_or_insert_with(Timings::default).prompt_ms = Some(ttft_ms);
+            }
+            if timings.as_ref().and_then(|t| t.predicted_ms).is_none() && decode_ms > 0.0 {
+                timings.get_or_insert_with(Timings::default).predicted_ms = Some(decode_ms);
+            }
+        }
+
         let tool_calls: Vec<WireToolCall> = self
             .tool_calls
             .into_iter()
@@ -658,8 +780,8 @@ impl StreamedReply {
                 },
                 finish_reason: self.finish_reason,
             }],
-            usage: self.usage,
-            timings: self.timings,
+            usage,
+            timings,
         }
     }
 }
@@ -1002,5 +1124,68 @@ mod tests {
         let props = Props { model_path: Some("/models/sub/Qwen3.6-35B.gguf".into()), ..Default::default() };
         assert_eq!(props.model_file().as_deref(), Some("Qwen3.6-35B.gguf"));
         assert_eq!(Props::default().model_file(), None);
+    }
+
+    #[test]
+    fn streamed_engine_without_per_chunk_timings_still_emits_live_generation() {
+        use std::sync::Mutex;
+        use std::time::Duration;
+        // Mirrors NoTensorStrata: prompt_progress during prefill, no per-chunk timings on deltas,
+        // final finish chunk carries timings, and split usage arrives last.
+        let chunks = [
+            r#"{"choices":[{"index":0,"delta":{}}],"prompt_progress":{"total":2000,"cache":500,"processed":1200,"time_ms":300}}"#,
+            r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":""}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"reasoning_content":"Step one "}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"content":"Final answer"}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"timings":{"prompt_n":1500,"prompt_ms":420.0,"predicted_n":18,"predicted_ms":300.0,"predicted_per_second":60.0}}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":2000,"completion_tokens":18}}"#,
+        ];
+        let seen = Mutex::new(Vec::new());
+        let on_piece = |piece: ReplyPiece| seen.lock().unwrap().push(piece);
+        let mut reply = StreamedReply::new(Instant::now() - Duration::from_millis(500));
+        for chunk in chunks {
+            reply.add(serde_json::from_str::<StreamChunk>(chunk).unwrap(), &on_piece);
+        }
+        let seen = seen.into_inner().unwrap();
+        let gens: Vec<_> = seen.iter().filter_map(|p| if let ReplyPiece::Generation(g) = p { Some(*g) } else { None }).collect();
+        // Two live fallback updates (one for reasoning, one for content) + final authoritative server timings.
+        assert_eq!(gens.len(), 3);
+        assert!(gens[0].tokens >= 1);
+        assert!(gens[1].tokens > gens[0].tokens);
+        assert_eq!(gens[2].tokens, 18);
+        assert_eq!(gens[2].tokens_per_second, 60.0);
+
+        let response = reply.into_response();
+        assert_eq!(response.metrics().eval_count, Some(18));
+        assert_eq!(response.metrics().prompt_eval_processed, Some(1500));
+        assert_eq!(response.metrics().eval_duration, Some(300_000_000));
+    }
+
+    #[test]
+    fn streamed_engine_without_any_timings_measures_durations_and_reads_reasoning_alias() {
+        use std::sync::Mutex;
+        use std::time::Duration;
+        // Mirrors vLLM/SGLang/external OpenAI servers: `delta.reasoning` alias, no `timings` object at all.
+        let chunks = [
+            r#"{"choices":[{"index":0,"delta":{"reasoning":"checking"}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"content":"done"}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":50,"completion_tokens":9}}"#,
+        ];
+        let seen = Mutex::new(Vec::new());
+        let on_piece = |piece: ReplyPiece| seen.lock().unwrap().push(piece);
+        let mut reply = StreamedReply::new(Instant::now() - Duration::from_millis(200));
+        for chunk in chunks {
+            reply.add(serde_json::from_str::<StreamChunk>(chunk).unwrap(), &on_piece);
+        }
+        let seen = seen.into_inner().unwrap();
+        assert!(seen.iter().any(|p| matches!(p, ReplyPiece::Thinking(t) if t == "checking")));
+        assert!(seen.iter().any(|p| matches!(p, ReplyPiece::Generation(_))));
+
+        let response = reply.into_response();
+        let m = response.metrics();
+        assert_eq!(m.prompt_eval_count, Some(50));
+        assert_eq!(m.eval_count, Some(9));
+        assert!(m.prompt_eval_duration.unwrap_or(0) > 0);
+        assert!(m.eval_duration.unwrap_or(0) > 0);
     }
 }

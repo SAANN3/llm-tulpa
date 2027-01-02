@@ -9,11 +9,12 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::services::{
+    engine_store::EngineStore,
     model_folder::ModelFolder,
     error::ErrorService,
     launch_store::LaunchStore,
     llama_runtime::LlamaRuntime,
-    llm::{CallParams, ChatMessage, LaunchRequest, LlmProviders, ThinkChoice},
+    llm::{CallParams, ChatMessage, EngineSpec, LaunchRequest, LlmProviders, ThinkChoice, ThinkingCapability},
     model_store::{ModelRef, ModelStore, ModelStoreErrors},
     user_store::UserStore,
     preset_store::PresetStore,
@@ -26,6 +27,7 @@ pub struct LaunchFacade {
     providers: LlmProviders,
     runtime: Arc<LlamaRuntime>,
     launch: Arc<LaunchStore>,
+    engines: Arc<EngineStore>,
     models: Arc<ModelStore>,
     users: Arc<UserStore>,
     presets: Arc<PresetStore>,
@@ -33,16 +35,18 @@ pub struct LaunchFacade {
 }
 
 impl LaunchFacade {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         providers: LlmProviders,
         runtime: Arc<LlamaRuntime>,
         launch: Arc<LaunchStore>,
+        engines: Arc<EngineStore>,
         models: Arc<ModelStore>,
         users: Arc<UserStore>,
         presets: Arc<PresetStore>,
         model_dir: Arc<ModelFolder>,
     ) -> Self {
-        Self { providers, runtime, launch, models, users, presets, model_dir }
+        Self { providers, runtime, launch, engines, models, users, presets, model_dir }
     }
 
     /// What `user_id` needs running to use `model_id` under `profile_id` (the model's default profile
@@ -55,7 +59,9 @@ impl LaunchFacade {
 
     /// The same for a model already in hand.
     pub async fn request_for_model(&self, user_id: i64, model: &ModelRef, profile_id: Option<i64>) -> Result<Option<LaunchRequest>, ErrorService> {
-        let (Some(dir), true) = (self.model_dir.get(), model.provider == MANAGED_PROVIDER) else { return Ok(None) };
+        if model.provider != MANAGED_PROVIDER {
+            return Ok(None);
+        }
         let profile = match profile_id {
             Some(id) => self.launch.get(id).await?,
             None => match self.launch.default_for_model(model.id).await? {
@@ -63,9 +69,29 @@ impl LaunchFacade {
                 None => return Ok(None),
             },
         };
+        let engine = match profile.engine_id {
+            Some(engine_id) => match self.engines.get(engine_id).await {
+                Ok(engine) => engine.to_spec(),
+                Err(e) if e.http_code == StatusCode::NOT_FOUND => EngineSpec::BuiltinLlama,
+                Err(e) => return Err(e),
+            },
+            None => EngineSpec::BuiltinLlama,
+        };
+        let (model_file, model_root) = match (&engine, self.model_dir.get()) {
+            (EngineSpec::BuiltinLlama, None) => return Ok(None),
+            (_, Some(dir)) => (dir.join(&model.name), dir),
+            (_, None) => (std::path::PathBuf::from(&model.name), std::path::PathBuf::new()),
+        };
         // Said in the other user's "in use by ..." message, so a missing user is no reason to fail.
         let holder = self.users.get(user_id).await.ok().flatten().map(|u| u.username).unwrap_or_else(|| format!("user {user_id}"));
-        Ok(Some(LaunchRequest { model_file: dir.join(&model.name), model_root: dir.clone(), profile, holder }))
+        Ok(Some(LaunchRequest {
+            model_name: model.name.clone(),
+            model_file,
+            model_root,
+            profile,
+            engine,
+            holder,
+        }))
     }
 
     /// Refuses a model that isn't really there, before it gets registered and bound to a chat or
@@ -107,9 +133,38 @@ impl LaunchFacade {
     /// Absent overrides leave the provider's defaults in effect.
     pub async fn call_params(&self, user_id: i64, model_id: i64, profile_id: Option<i64>) -> Result<CallParams, ErrorService> {
         let launch = self.request_for(user_id, model_id, profile_id).await?;
-        let context_length = launch.as_ref().and_then(|l| l.profile.context_length).map(|c| c as u64);
+        let context_length = launch
+            .as_ref()
+            .and_then(|l| l.profile.context_length.map(|c| c as u64).or_else(|| l.engine.context_length()));
         let sampling = self.presets.effective_sampling(user_id, model_id).await?;
         Ok(CallParams { launch, context_length, sampling, max_reply_tokens: None })
+    }
+
+    /// Explicit thinking capability from a custom engine preset when the model's profile selects one
+    /// with `supports_thinking != auto`. Returns `None` when the provider should inspect the GGUF /
+    /// live `/props` template instead.
+    pub async fn thinking_capability_override(
+        &self,
+        provider: &str,
+        model_name: &str,
+        profile_id: Option<i64>,
+    ) -> Result<Option<ThinkingCapability>, ErrorService> {
+        if provider != MANAGED_PROVIDER {
+            return Ok(None);
+        }
+        let profile = match profile_id {
+            Some(id) => self.launch.get(id).await.ok(),
+            None => {
+                let models = self.models.list(MANAGED_PROVIDER).await?;
+                match models.into_iter().find(|m| m.name == model_name) {
+                    Some(m) => self.launch.default_for_model(m.id).await?,
+                    None => None,
+                }
+            }
+        };
+        let Some(engine_id) = profile.and_then(|p| p.engine_id) else { return Ok(None) };
+        let Ok(engine) = self.engines.get(engine_id).await else { return Ok(None) };
+        Ok(engine.supports_thinking.capability())
     }
 
     /// The request for running `profile_id` on behalf of `user_id`.
@@ -158,17 +213,22 @@ impl LaunchFacade {
     /// runs under.
     pub async fn contexts(&self, fallback: u64) -> Result<ContextBook, ErrorService> {
         let loaded = self.runtime.status();
-        let by_profile = self
-            .launch
-            .list(None)
-            .await?
+        let profiles = self.launch.list(None).await?;
+        let engine_ids: Vec<i64> = profiles.iter().filter_map(|p| p.engine_id).collect();
+        let engines = self.engines.get_many(&engine_ids).await?;
+        let by_profile = profiles
             .into_iter()
             .filter_map(|profile| {
+                let engine_ctx = profile
+                    .engine_id
+                    .and_then(|id| engines.get(&id))
+                    .and_then(|e| e.context_length)
+                    .map(|c| c as u64);
                 let context = match profile.context_length {
                     Some(context) => Some(context as u64),
                     // Sized by the server to free memory: known only while that profile is loaded.
-                    None if loaded.profile_id == Some(profile.id) => loaded.facts.context_per_slot,
-                    None => None,
+                    None if loaded.profile_id == Some(profile.id) => loaded.facts.context_per_slot.or(engine_ctx),
+                    None => engine_ctx,
                 };
                 context.map(|context| (profile.id, context))
             })

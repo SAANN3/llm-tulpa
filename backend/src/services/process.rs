@@ -74,6 +74,25 @@ pub fn detach(command: &mut tokio::process::Command) {
     let _ = command;
 }
 
+/// Asks `pid` and everything it started to exit cleanly (`SIGTERM` to the whole process
+/// group on Unix, where `detach` made `pid` its leader). Best-effort — a process that's
+/// already gone is not an error.
+pub async fn terminate_process_tree(pid: u32) {
+    #[cfg(unix)]
+    {
+        let _ = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("kill -s TERM -- -{pid}"))
+            .status()
+            .await;
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::task::spawn_blocking(move || kill_descendants(pid)).await;
+    }
+}
+
 /// Kills `pid` and everything it started. On Unix that's the whole process group
 /// (`detach` made `pid` its leader), which also reaches anything the tree re-parented
 /// away from it; elsewhere it walks parent links to find the descendants. Best-effort

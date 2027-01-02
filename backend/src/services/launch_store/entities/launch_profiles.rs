@@ -7,6 +7,7 @@ pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i64,
     pub model_id: i64,
+    pub engine_id: Option<i64>,
     pub name: String,
     pub mmproj_file: Option<String>,
     pub mmproj_gpu: bool,

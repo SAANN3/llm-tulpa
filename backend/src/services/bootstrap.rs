@@ -23,7 +23,7 @@ use crate::plugins::registry::PluginRegistry;
 use crate::plugins::schema::PluginSchema;
 use crate::services::{
     blueprint_store::{BlueprintStore, BlueprintStoreError},
-    chat_store::ChatStore, commands::CommandService, error::ErrorService, event_bus::EventBus, external_plugin_store::ExternalPluginStore, file_store::FileStore,
+    chat_store::ChatStore, commands::CommandService, engine_store::EngineStore, error::ErrorService, event_bus::EventBus, external_plugin_store::ExternalPluginStore, file_store::FileStore,
     folder_store::FolderStore, job_store::JobStore, launch_store::LaunchStore,
     llama_runtime::LlamaRuntime, llm::LlmProviders, memory_store::MemoryStore, migrate::run_migrations, preset_store::PresetStore,
     migrate::adopt_legacy_data, model_store::ModelStore, permission_store::PermissionStore,
@@ -53,6 +53,7 @@ pub struct AppServices {
     #[allow(dead_code)]
     pub job_store: Arc<JobStore>,
     pub launch_store: Arc<LaunchStore>,
+    pub engine_store: Arc<EngineStore>,
     pub preset_store: Arc<PresetStore>,
     pub memory_store: Arc<MemoryStore>,
     pub launches: Arc<LaunchFacade>,
@@ -235,6 +236,7 @@ pub async fn bootstrap(
     let model_store = Arc::new(ModelStore::new(db.clone()));
     let folder_store = Arc::new(FolderStore::new(db.clone()));
     let launch_store = Arc::new(LaunchStore::new(db.clone()));
+    let engine_store = Arc::new(EngineStore::new(db.clone()));
     // Every load the model server finishes is kept for the Speed stats. In the background, so a slow write never
     // holds up the request that was waiting for the model; a failed one only loses that entry.
     runtime.set_after_load({
@@ -271,7 +273,7 @@ pub async fn bootstrap(
     let plugin_schema = Arc::new(PluginSchema::new(db.clone()));
     let plugin_registry = Arc::new(PluginRegistry::new(plugin_settings_store, tools.clone(), plugin_schema));
 
-    let launches = Arc::new(LaunchFacade::new(providers.clone(), runtime.clone(), launch_store.clone(), model_store.clone(), user_store.clone(), preset_store.clone(), model_dir));
+    let launches = Arc::new(LaunchFacade::new(providers.clone(), runtime.clone(), launch_store.clone(), engine_store.clone(), model_store.clone(), user_store.clone(), preset_store.clone(), model_dir));
 
     let agent = Arc::new(Agent::new(
         providers.clone(),
@@ -380,6 +382,7 @@ pub async fn bootstrap(
         folder_store,
         job_store,
         launch_store,
+        engine_store,
         preset_store,
         memory_store,
         launches,

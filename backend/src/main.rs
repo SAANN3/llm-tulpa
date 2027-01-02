@@ -62,7 +62,7 @@ async fn main() {
             Box::pin(async move { ollama.unload_all().await })
         }
     });
-    let llama_cpp = Arc::new(LlamaCppProvider::new(runtime.clone(), model_folder.clone(), config.llama_cpp.base_url(), config.ollama.context_length));
+    let llama_cpp = Arc::new(LlamaCppProvider::new(runtime.clone(), model_folder.clone(), config.ollama.context_length));
     let providers = LlmProviders::new(llama_cpp, vec![ollama.clone()]);
 
     let state = Arc::new(AppState::new(config, ollama, providers, tools, events, runtime.clone(), model_folder));

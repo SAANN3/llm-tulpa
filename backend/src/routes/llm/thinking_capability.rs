@@ -50,20 +50,30 @@ pub async fn thinking_capability(
     Query(query): Query<ThinkingCapabilityQuery>,
 ) -> Result<Json<ThinkingCapability>, ErrorService> {
     let services = state.services().await?;
-    let (provider, model) = match query.chat_id {
+    let (provider, model, profile_id) = match query.chat_id {
         Some(chat_id) => {
             let chat = services.chat_store.owned_chat(auth.id, chat_id).await?;
-            (chat.provider, chat.model)
+            (chat.provider, chat.model, chat.launch_profile_id)
         }
         None => match query.model {
-            Some(model) => (query.provider.unwrap_or_else(|| crate::facade::launch::MANAGED_PROVIDER.to_string()), model),
+            Some(model) => (query.provider.unwrap_or_else(|| crate::facade::launch::MANAGED_PROVIDER.to_string()), model, None),
             None => {
                 let model = services.settings_store.effective_model(auth.id).await?;
-                (model.provider, model.name)
+                (model.provider, model.name, None)
             }
         },
     };
 
-    let result = state.providers.get(&provider)?.thinking_capability(&model).await?;
+    if let Some(override_cap) = services.launches.thinking_capability_override(&provider, &model, profile_id).await? {
+        return Ok(Json(override_cap));
+    }
+
+    let result = match state.providers.get(&provider)?.thinking_capability(&model).await {
+        Ok(cap) => cap,
+        // Custom engines whose model isn't a local GGUF can't be inspected while stopped: fall back
+        // gracefully instead of breaking the chat composer.
+        Err(_) if provider == crate::facade::launch::MANAGED_PROVIDER => ThinkingCapability::Unsupported,
+        Err(e) => return Err(e.into()),
+    };
     Ok(Json(result))
 }

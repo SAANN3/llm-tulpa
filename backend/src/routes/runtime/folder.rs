@@ -48,14 +48,22 @@ async fn describe(state: &AppState) -> Result<FolderOut, ErrorService> {
     };
     let checked = model_folder::check(&path.display().to_string()).ok();
     let missing_models = match state.services().await {
-        Ok(services) => services
-            .model_store
-            .list(crate::facade::launch::MANAGED_PROVIDER)
-            .await?
-            .into_iter()
-            .map(|m| m.name)
-            .filter(|name| !path.join(name).is_file())
-            .collect(),
+        Ok(services) => {
+            let profiles = services.launch_store.list(None).await?;
+            services
+                .model_store
+                .list(crate::facade::launch::MANAGED_PROVIDER)
+                .await?
+                .into_iter()
+                .filter(|m| {
+                    let model_profiles: Vec<_> = profiles.iter().filter(|p| p.model_id == m.id).collect();
+                    // Models backed exclusively by custom engines do not live in `model_dir`.
+                    let custom_only = !model_profiles.is_empty() && model_profiles.iter().all(|p| p.engine_id.is_some());
+                    !custom_only && !path.join(&m.name).is_file()
+                })
+                .map(|m| m.name)
+                .collect()
+        }
         // No database yet (the wizard before its database step): nothing is registered
         Err(_) => Vec::new(),
     };

@@ -14,7 +14,7 @@ use crate::{routes::auth::AuthUser, services::{error::ErrorService, system_load:
     responses((status = 200, description = "A snapshot of the machine's load", body = SystemSnapshot)),
 )]
 pub async fn system(State(state): State<Arc<AppState>>, _user: AuthUser) -> Result<Json<SystemSnapshot>, ErrorService> {
-    let server_pid = state.runtime.loaded_launch().map(|(_, pid)| pid);
+    let server_pid = state.runtime.loaded_launch().and_then(|(_, pid)| pid);
     let load = state.system_load.clone();
     // Reads /proc and sysfs: off the async runtime
     let snapshot = tokio::task::spawn_blocking(move || load.snapshot(server_pid))

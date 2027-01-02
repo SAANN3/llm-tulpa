@@ -6,7 +6,7 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBacken
 /// append `(N, V<N>_ADDITIONS)` to `UPGRADES` (used by both `create_schema` and `upgrade`
 /// inside a single transaction), and bump this constant. A database *newer* than this build is
 /// refused rather than "fixed", so an older binary can't damage data a newer one wrote.
-const SCHEMA_VERSION: i32 = 38;
+const SCHEMA_VERSION: i32 = 39;
 
 /// Earliest `schema_meta.version` that `upgrade` can migrate in place.
 const MIN_UPGRADABLE_VERSION: i32 = 2;
@@ -72,6 +72,7 @@ const UPGRADES: &[(i32, &str)] = &[
     (36, V36_ADDITIONS),
     (37, V37_ADDITIONS),
     (38, V38_ADDITIONS),
+    (39, V39_ADDITIONS),
 ];
 
 /// What version 3 added on top of version 2: the compaction key facts and the background jobs.
@@ -563,6 +564,35 @@ const V37_ADDITIONS: &str = "
 
 const V38_ADDITIONS: &str = "
     ALTER TABLE messages ADD COLUMN is_fork_copy BOOLEAN NOT NULL DEFAULT FALSE;
+";
+
+const V39_ADDITIONS: &str = "
+    -- Custom inference engine presets (managed local OpenAI-compatible servers such as
+    -- NoTensorStrata, vLLM, SGLang, or already-running external endpoints). A launch profile
+    -- with engine_id NULL continues to use the built-in managed llama.cpp runtime.
+    CREATE TABLE IF NOT EXISTS engines (
+        id BIGSERIAL PRIMARY KEY,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        command JSONB NOT NULL DEFAULT '[]'::jsonb,
+        working_dir TEXT NOT NULL DEFAULT '',
+        env JSONB NOT NULL DEFAULT '{}'::jsonb,
+        base_url TEXT NOT NULL,
+        health_path TEXT NOT NULL DEFAULT '/health',
+        startup_timeout_secs INTEGER NOT NULL DEFAULT 180,
+        stop_grace_secs INTEGER NOT NULL DEFAULT 15,
+        model_name TEXT NOT NULL DEFAULT '',
+        context_length INTEGER,
+        supports_vision BOOLEAN NOT NULL DEFAULT FALSE,
+        supports_thinking TEXT NOT NULL DEFAULT 'auto',
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS engines_name_unique ON engines (lower(name));
+
+    ALTER TABLE launch_profiles
+        ADD COLUMN IF NOT EXISTS engine_id BIGINT REFERENCES engines (id) ON DELETE SET NULL;
 ";
 
 /// The setup revision this database's owner last completed.

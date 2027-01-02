@@ -5,7 +5,7 @@ use utoipa::OpenApi;
 
 use crate::{services::error::ErrorService, state::AppState};
 
-use super::{blueprints, agent, auth, chats, commands, events, files, folders, hf, llm, memory, plugins, presets, profiles, prompts, runtime, settings, setup, stats, stt, tls, users};
+use super::{blueprints, agent, auth, chats, commands, engines, events, files, folders, hf, llm, memory, plugins, presets, profiles, prompts, runtime, settings, setup, stats, stt, tls, users};
 
 /// Every route that needs a signed-in user — `main.rs` puts `require_auth` in front of the
 /// whole thing. Owner-only routes (users, plugins) are gated per handler by the `OwnerUser`
@@ -18,6 +18,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .nest("/blueprints", blueprints::router::router())
         .nest("/chats", chats::router::router())
         .nest("/commands", commands::router::router())
+        .nest("/engines", engines::router::router())
         // Not `/events`: a path ending in `/api/events` is on the ad-blocker lists (EasyPrivacy), and a page behind such a
         // blocker (Adblock Plus in Samsung Internet) then never gets its stream
         .nest("/live", events::router::router())
@@ -60,6 +61,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
         .merge_from(auth::router::ApiDoc::openapi())
         .merge_from(chats::router::ApiDoc::openapi())
         .merge_from(commands::router::ApiDoc::openapi())
+        .merge_from(engines::router::ApiDoc::openapi())
         .merge_from(events::router::ApiDoc::openapi())
         .merge_from(files::router::ApiDoc::openapi())
         .merge_from(folders::router::ApiDoc::openapi())

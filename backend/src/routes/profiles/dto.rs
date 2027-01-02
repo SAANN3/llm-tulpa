@@ -1,13 +1,25 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 
 use crate::services::launch_store::{LaunchInput, LaunchProfile};
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
 
 /// A launch profile as the API shows it.
 #[derive(Serialize, ToSchema)]
 pub(crate) struct LaunchProfileOut {
     pub(crate) id: i64,
     pub(crate) model_id: i64,
+    /// Custom engine id (`null` means the built-in managed llama.cpp runtime)
+    pub(crate) engine_id: Option<i64>,
+    /// Display name of the selected custom engine (`null` for built-in llama.cpp)
+    pub(crate) engine_name: Option<String>,
     /// The model's identity (a file name for llama.cpp) and its provider, so a list needs no join.
     pub(crate) model: String,
     pub(crate) provider: String,
@@ -30,10 +42,12 @@ pub(crate) struct LaunchProfileOut {
 }
 
 impl LaunchProfileOut {
-    pub(crate) fn new(profile: LaunchProfile, model: String, provider: String) -> Self {
+    pub(crate) fn new(profile: LaunchProfile, model: String, provider: String, engine_name: Option<String>) -> Self {
         Self {
             id: profile.id,
             model_id: profile.model_id,
+            engine_id: profile.engine_id,
+            engine_name,
             model,
             provider,
             name: profile.name,
@@ -56,9 +70,13 @@ impl LaunchProfileOut {
 
 /// What a request sets on a profile. On create, a field left out takes the default; on update it
 /// keeps its current value, except `mmproj_file` and `context_length`, which are replaced as sent
-/// (`null` clears them: no projector, and a context sized to free memory).
+/// (`null` clears them: no projector, and a context sized to free memory). `engine_id` preserves
+/// its current value when omitted and clears to built-in llama.cpp when sent as `null`.
 #[derive(Deserialize, ToSchema)]
 pub(crate) struct LaunchProfileIn {
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[schema(value_type = Option<i64>)]
+    pub(crate) engine_id: Option<Option<i64>>,
     pub(crate) name: Option<String>,
     pub(crate) mmproj_file: Option<String>,
     pub(crate) mmproj_gpu: Option<bool>,
@@ -79,6 +97,7 @@ impl LaunchProfileIn {
     /// The settings this request describes, with whatever it left out taken from `base`.
     pub(crate) fn over(self, base: LaunchInput) -> LaunchInput {
         LaunchInput {
+            engine_id: self.engine_id.unwrap_or(base.engine_id),
             name: self.name.unwrap_or(base.name),
             mmproj_file: self.mmproj_file,
             mmproj_gpu: self.mmproj_gpu.unwrap_or(base.mmproj_gpu),
@@ -100,6 +119,7 @@ impl LaunchProfileIn {
 impl From<LaunchProfile> for LaunchInput {
     fn from(p: LaunchProfile) -> Self {
         Self {
+            engine_id: p.engine_id,
             name: p.name,
             mmproj_file: p.mmproj_file,
             mmproj_gpu: p.mmproj_gpu,

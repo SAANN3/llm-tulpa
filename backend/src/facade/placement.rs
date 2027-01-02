@@ -9,6 +9,7 @@ use crate::services::{
     gguf::read_gguf_info,
     gpu_memory::{self, GpuMemory},
     llama_runtime::LlamaRuntime,
+    llm::EngineSpec,
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -38,20 +39,51 @@ pub struct Placement {
     pub memory: Option<GpuMemory>,
 }
 
-/// Judges the loaded launch, or `None` when nothing is loaded.
+/// Judges the loaded launch, or `None` when nothing is loaded (or for external endpoints).
 pub async fn describe(runtime: &LlamaRuntime) -> Option<Placement> {
     let (request, pid) = runtime.loaded_launch()?;
-    let file = request.model_file.clone();
-    let gpu_layers = request.profile.gpu_layers.max(0) as u32;
-    let (info, size) = tokio::task::spawn_blocking(move || {
-        (read_gguf_info(&file).ok(), std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0))
-    })
-    .await
-    .ok()?;
-    let layers_total = info.and_then(|i| i.block_count).map(|n| n as u32);
-    let model_mib = size / MIB;
-    let memory = tokio::task::spawn_blocking(move || gpu_memory::of_process(pid)).await.ok().flatten();
-    Some(judge(gpu_layers, layers_total, model_mib, memory))
+    let pid = pid?;
+    match &request.engine {
+        EngineSpec::ExternalUrl { .. } => None,
+        EngineSpec::ManagedProcess { engine_name, .. } => {
+            let memory = tokio::task::spawn_blocking(move || gpu_memory::of_process(pid)).await.ok().flatten();
+            let (verdict, summary) = match &memory {
+                Some(held) if held.vram_mib > 0 => (
+                    "gpu",
+                    format!("Engine '{engine_name}' holds {} MiB of GPU memory.", held.vram_mib),
+                ),
+                Some(_) => (
+                    "unknown",
+                    format!("Engine '{engine_name}' is running (PID {pid}); GPU memory may be held by a worker child process."),
+                ),
+                None => (
+                    "unknown",
+                    format!("Engine '{engine_name}' is running (PID {pid}); this system doesn't report per-process GPU memory."),
+                ),
+            };
+            Some(Placement {
+                verdict: verdict.into(),
+                summary,
+                layers_requested: None,
+                layers_total: None,
+                model_mib: 0,
+                memory,
+            })
+        }
+        EngineSpec::BuiltinLlama => {
+            let file = request.model_file.clone();
+            let gpu_layers = request.profile.gpu_layers.max(0) as u32;
+            let (info, size) = tokio::task::spawn_blocking(move || {
+                (read_gguf_info(&file).ok(), std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0))
+            })
+            .await
+            .ok()?;
+            let layers_total = info.and_then(|i| i.block_count).map(|n| n as u32);
+            let model_mib = size / MIB;
+            let memory = tokio::task::spawn_blocking(move || gpu_memory::of_process(pid)).await.ok().flatten();
+            Some(judge(gpu_layers, layers_total, model_mib, memory))
+        }
+    }
 }
 
 fn judge(gpu_layers: u32, layers_total: Option<u32>, model_mib: u64, memory: Option<GpuMemory>) -> Placement {

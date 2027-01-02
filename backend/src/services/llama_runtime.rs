@@ -24,7 +24,8 @@ use super::event_bus::{EventBus, ModelStateKind, ServerEvent};
 use super::error::ErrorService;
 use super::gguf::read_gguf_info;
 use super::launch_store::{split_extra_args, LaunchProfile};
-use super::llm::LaunchRequest;
+use super::llm::{EngineSpec, LaunchRequest};
+use super::process;
 use crate::config::LlamaCppConfig;
 
 /// How many log lines of the server are kept for the Models page.
@@ -102,11 +103,12 @@ enum State {
 struct Loaded {
     request: LaunchRequest,
     args: Vec<String>,
-    pid: u32,
+    pid: Option<u32>,
+    stop_grace: Duration,
     started: Instant,
-    /// Tells the monitor task to stop the process
+    /// Tells the monitor task to stop the process (`None` for external endpoints)
     stop: Option<tokio::sync::oneshot::Sender<()>>,
-    /// Flips to true when the process is gone
+    /// Flips to true when the process is gone (stays false for external endpoints)
     exited: watch::Receiver<bool>,
 }
 
@@ -192,6 +194,14 @@ pub struct RuntimeStatus {
     pub state: String,
     pub profile_id: Option<i64>,
     pub model: Option<String>,
+    /// Custom engine id when a row from `engines` is active (`None` for built-in llama.cpp)
+    pub engine_id: Option<i64>,
+    /// Human-readable engine name (`Built-in llama.cpp` or the active engine preset's name)
+    pub engine_name: Option<String>,
+    /// `builtin_llama`, `managed_process`, or `external_url`
+    pub engine_kind: Option<String>,
+    /// Active OpenAI-compatible base URL when loaded
+    pub base_url: Option<String>,
     /// Why it failed, or what is missing
     pub detail: Option<String>,
     pub pid: Option<u32>,
@@ -205,6 +215,18 @@ pub struct RuntimeStatus {
     pub placement: Option<crate::facade::placement::Placement>,
     pub binary: Option<String>,
     pub version: Option<String>,
+}
+
+/// Result of probing an engine endpoint (`/health` or `/v1/models`, plus optional `/props`).
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct EngineProbe {
+    pub reachable: bool,
+    pub latency_ms: u64,
+    pub health_url: String,
+    pub models: Vec<String>,
+    pub detected_context: Option<u64>,
+    pub detected_vision: Option<bool>,
+    pub detail: Option<String>,
 }
 
 #[derive(Debug)]
@@ -306,6 +328,136 @@ impl LlamaRuntime {
         self.config.external_url.is_some()
     }
 
+    /// The HTTP base URL of whichever engine is currently loaded, falling back to the configured
+    /// built-in `llama-server` address (or `llama_cpp.external_url` when set in `settings.json`).
+    pub fn active_base_url(&self) -> String {
+        if let Some(url) = &self.config.external_url {
+            return url.trim_end_matches('/').to_string();
+        }
+        let inner = lock(&self.inner);
+        if let Some(url) = inner.loaded.as_ref().and_then(|l| l.request.engine.custom_base_url()) {
+            return url.trim_end_matches('/').to_string();
+        }
+        self.config.base_url()
+    }
+
+    /// The active engine specification when a runtime target is loaded (or starting).
+    pub fn active_engine(&self) -> Option<EngineSpec> {
+        lock(&self.inner).loaded.as_ref().map(|l| l.request.engine.clone())
+    }
+
+    /// Model name to send in OpenAI `/v1/chat/completions` payloads: uses the active custom
+    /// engine's explicit `model_name` when configured, otherwise the caller's model name.
+    pub fn active_wire_model(&self, fallback: &str) -> String {
+        self.active_engine()
+            .and_then(|e| e.wire_model_override().map(str::to_string))
+            .unwrap_or_else(|| fallback.to_string())
+    }
+
+    /// Whether the currently loaded target is the built-in `llama-server` process.
+    pub fn is_builtin_running(&self) -> bool {
+        let inner = lock(&self.inner);
+        matches!(inner.state, State::Starting | State::Ready)
+            && inner.loaded.as_ref().is_some_and(|l| matches!(l.request.engine, EngineSpec::BuiltinLlama))
+    }
+
+    /// Stops the built-in `llama-server` if it is running, leaving custom engines untouched.
+    /// Used by `LlamaInstaller` before replacing the `llama-server` binary on disk.
+    pub async fn stop_if_builtin(self: &Arc<Self>) -> Result<(), ErrorService> {
+        if self.is_external() || !self.is_builtin_running() {
+            return Ok(());
+        }
+        self.stop().await
+    }
+
+    /// Starts a custom engine preset directly (e.g. from the Models -> Engines tab), swapping out
+    /// whatever else is running on the GPU unless a turn currently holds a lease.
+    pub async fn load_engine(self: &Arc<Self>, engine: EngineSpec, holder: String) -> Result<(), ErrorService> {
+        if self.is_external() {
+            return Err(RuntimeErrors::External.into());
+        }
+        let mut profile = LaunchProfile {
+            id: 0,
+            model_id: 0,
+            engine_id: engine.id(),
+            name: engine.name().to_string(),
+            mmproj_file: None,
+            mmproj_gpu: true,
+            context_length: engine.context_length().and_then(|n| i32::try_from(n).ok()),
+            cache_type_k: "q8_0".into(),
+            cache_type_v: "q8_0".into(),
+            flash_attn: true,
+            gpu_layers: 99,
+            mtp: false,
+            spec_draft_n_max: 3,
+            ngram_match: 24,
+            ngram_min: 8,
+            ngram_max: 32,
+            extra_args: String::new(),
+        };
+        if let Some(id) = engine.id() {
+            // Negative synthetic key distinguishes direct engine starts from real launch_profiles rows
+            // inside `holds` without colliding with positive BIGSERIAL profile ids.
+            profile.id = -id;
+        }
+        let request = LaunchRequest {
+            profile,
+            model_name: engine.wire_model_override().unwrap_or_default().to_string(),
+            model_file: PathBuf::new(),
+            model_root: PathBuf::new(),
+            engine,
+            holder,
+        };
+        self.load(&request).await
+    }
+
+    /// Probes an OpenAI-compatible engine endpoint without changing runtime state.
+    pub async fn probe_engine(&self, base_url: &str, health_path: &str) -> EngineProbe {
+        let base = base_url.trim_end_matches('/');
+        let health_path = if health_path.starts_with('/') { health_path } else { "/health" };
+        let health_url = format!("{base}{health_path}");
+        let start = Instant::now();
+
+        let (reachable, detail) = match self.check_health(base, health_path).await {
+            Ok(()) => (true, None),
+            Err(err) => (false, Some(err)),
+        };
+        let latency_ms = start.elapsed().as_millis() as u64;
+
+        let mut models = Vec::new();
+        let mut detected_context = None;
+        let mut detected_vision = None;
+
+        if reachable {
+            if let Ok(resp) = self.http.get(format!("{base}/v1/models")).timeout(Duration::from_secs(4)).send().await {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<serde_json::Value>().await {
+                        if let Some(arr) = val.get("data").and_then(|d| d.as_array()) {
+                            for item in arr {
+                                if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                                    models.push(id.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(resp) = self.http.get(format!("{base}/props")).timeout(Duration::from_secs(4)).send().await {
+                if resp.status().is_success() {
+                    if let Ok(val) = resp.json::<serde_json::Value>().await {
+                        detected_context = val
+                            .pointer("/default_generation_settings/n_ctx")
+                            .and_then(|v| v.as_u64())
+                            .filter(|&n| n > 0);
+                        detected_vision = val.pointer("/modalities/vision").and_then(|v| v.as_bool());
+                    }
+                }
+            }
+        }
+
+        EngineProbe { reachable, latency_ms, health_url, models, detected_context, detected_vision, detail }
+    }
+
     pub fn binary_path(&self) -> PathBuf {
         let dir = self.config.resolved_dir();
         // The installer records where the binary is: inside the unpacked release, or wherever the
@@ -383,32 +535,40 @@ impl LlamaRuntime {
         Ok(guard)
     }
 
-    /// The command line for a launch. The model file's header is read (once per file) to see whether
-    /// it has an MTP head, on the blocking pool.
+    /// The command line for a launch. Built-in llama.cpp inspects the GGUF header (cached per file)
+    /// to decide whether MTP drafting applies; custom engines already carry their own argv.
     async fn launch_args(&self, request: &LaunchRequest) -> Vec<String> {
-        let path = request.model_file.clone();
-        let stamp = std::fs::metadata(&path).ok().map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len()));
-        let cached = stamp.and_then(|(modified, len)| {
-            lock(&self.mtp_heads).get(&path).filter(|(m, l, _)| (*m, *l) == (modified, len)).map(|(_, _, has)| *has)
-        });
-        let has_mtp = match (cached, stamp) {
-            (Some(has), _) => has,
-            (None, stamp) => {
-                let read = path.clone();
-                let has = tokio::task::spawn_blocking(move || read_gguf_info(&read).map(|info| info.has_mtp()).unwrap_or(false))
-                    .await
-                    .unwrap_or(false);
-                if let Some((modified, len)) = stamp {
-                    lock(&self.mtp_heads).insert(path, (modified, len, has));
-                }
-                has
+        match &request.engine {
+            EngineSpec::BuiltinLlama => {
+                let path = request.model_file.clone();
+                let stamp = std::fs::metadata(&path).ok().map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len()));
+                let cached = stamp.and_then(|(modified, len)| {
+                    lock(&self.mtp_heads).get(&path).filter(|(m, l, _)| (*m, *l) == (modified, len)).map(|(_, _, has)| *has)
+                });
+                let has_mtp = match (cached, stamp) {
+                    (Some(has), _) => has,
+                    (None, stamp) => {
+                        let read = path.clone();
+                        let has = tokio::task::spawn_blocking(move || read_gguf_info(&read).map(|info| info.has_mtp()).unwrap_or(false))
+                            .await
+                            .unwrap_or(false);
+                        if let Some((modified, len)) = stamp {
+                            lock(&self.mtp_heads).insert(path, (modified, len, has));
+                        }
+                        has
+                    }
+                };
+                build_args(&self.config, request, has_mtp)
             }
-        };
-        build_args(&self.config, request, has_mtp)
+            EngineSpec::ManagedProcess { command, context_length, .. } => {
+                expand_managed_args(command, request, *context_length)
+            }
+            EngineSpec::ExternalUrl { .. } => Vec::new(),
+        }
     }
 
-    /// The launch that is loaded and ready, with the server's process id
-    pub fn loaded_launch(&self) -> Option<(LaunchRequest, u32)> {
+    /// The launch that is loaded and ready, with the server's process id (`None` for external URLs).
+    pub fn loaded_launch(&self) -> Option<(LaunchRequest, Option<u32>)> {
         let inner = lock(&self.inner);
         let loaded = inner.loaded.as_ref()?;
         matches!(inner.state, State::Ready).then(|| (loaded.request.clone(), loaded.pid))
@@ -440,7 +600,15 @@ impl LlamaRuntime {
         let same = if any_loaded {
             true
         } else {
-            loaded.request.profile.id == wanted.profile.id && loaded.args == args
+            match (&loaded.request.engine, &wanted.engine) {
+                (EngineSpec::BuiltinLlama, EngineSpec::BuiltinLlama) => {
+                    loaded.request.profile.id == wanted.profile.id && loaded.args == args
+                }
+                (EngineSpec::ManagedProcess { .. }, EngineSpec::ManagedProcess { .. }) => {
+                    loaded.request.engine == wanted.engine && loaded.args == args
+                }
+                (a, b) => a == b,
+            }
         };
         if !same {
             return None;
@@ -508,7 +676,12 @@ impl LlamaRuntime {
         drop(queued);
         outcome?;
 
-        self.stop_inner().await;
+        let stopped_local = self.stop_inner().await;
+        if stopped_local && !matches!(wanted.engine, EngineSpec::ExternalUrl { .. }) {
+            // Give the GPU driver a brief window to finish reclaiming VRAM from the outgoing engine
+            // before starting the next local GPU server.
+            tokio::time::sleep(GPU_MEMORY_SETTLE).await;
+        }
         self.start(wanted, args).await.map_err(Into::into)
     }
 
@@ -554,23 +727,33 @@ impl LlamaRuntime {
         self.stop_inner().await;
     }
 
-    async fn stop_inner(&self) {
-        let (stop, mut exited, request) = {
+    /// Stops whatever is currently loaded. Returns `true` when a local process was stopped.
+    async fn stop_inner(&self) -> bool {
+        let (stop, mut exited, stop_grace, had_process, request) = {
             let mut inner = lock(&self.inner);
-            let Some(loaded) = inner.loaded.as_mut() else { return };
-            (loaded.stop.take(), loaded.exited.clone(), loaded.request.clone())
+            let Some(loaded) = inner.loaded.as_mut() else { return false };
+            (
+                loaded.stop.take(),
+                loaded.exited.clone(),
+                loaded.stop_grace,
+                loaded.pid.is_some(),
+                loaded.request.clone(),
+            )
         };
         if let Some(stop) = stop {
             let _ = stop.send(());
         }
-        // The monitor sends the signal and escalates; here we only wait for it to report back.
-        let _ = tokio::time::timeout(STOP_GRACE + Duration::from_secs(5), exited.wait_for(|gone| *gone)).await;
+        if had_process {
+            // The monitor sends the signal and escalates; here we only wait for it to report back.
+            let _ = tokio::time::timeout(stop_grace + Duration::from_secs(5), exited.wait_for(|gone| *gone)).await;
+        }
         {
             let mut inner = lock(&self.inner);
             inner.loaded = None;
             inner.state = State::Stopped;
         }
         self.publish(ModelStateKind::Stopped, Some(&request), None);
+        had_process
     }
 
     /// Makes sure nothing is in the way of the server's port: a `llama-server` started for it (the one an
@@ -603,9 +786,42 @@ impl LlamaRuntime {
         Ok(())
     }
 
-    /// Starts the server for `request` and waits until it is ready; returns how long that took, from starting the
-    /// process (waiting in line for another chat's turn, and stopping what ran before, aren't counted).
+    /// Starts the server (or switches to the external endpoint) for `request` and waits until it is
+    /// ready; returns how long that took, from starting the process (waiting in line for another
+    /// chat's turn, and stopping what ran before, aren't counted).
     async fn start(self: &Arc<Self>, request: &LaunchRequest, args: Vec<String>) -> Result<Duration, RuntimeErrors> {
+        match &request.engine {
+            EngineSpec::BuiltinLlama => self.start_builtin(request, args).await,
+            EngineSpec::ManagedProcess {
+                engine_name,
+                working_dir,
+                env,
+                base_url,
+                health_path,
+                startup_timeout_secs,
+                stop_grace_secs,
+                ..
+            } => {
+                self.start_managed_process(
+                    request,
+                    engine_name,
+                    &args,
+                    working_dir,
+                    env,
+                    base_url,
+                    health_path,
+                    *startup_timeout_secs,
+                    *stop_grace_secs,
+                )
+                .await
+            }
+            EngineSpec::ExternalUrl { engine_name, base_url, health_path, .. } => {
+                self.start_external_url(request, engine_name, base_url, health_path).await
+            }
+        }
+    }
+
+    async fn start_builtin(self: &Arc<Self>, request: &LaunchRequest, args: Vec<String>) -> Result<Duration, RuntimeErrors> {
         let binary = self.binary_path();
         if !binary.is_file() {
             return Err(RuntimeErrors::NotInstalled(binary));
@@ -614,16 +830,8 @@ impl LlamaRuntime {
             return Err(RuntimeErrors::MissingModel(request.model_file.clone()));
         }
 
-        {
-            let mut book = lock(&self.logs);
-            book.lines.clear();
-            book.total = 0;
-            book.facts = LoadFacts::default();
-        }
-        let hook = lock(&self.before_start).clone();
-        if let Some(hook) = hook {
-            hook().await;
-        }
+        self.reset_logs();
+        self.run_before_start().await;
         // A server left on the port by a backend that died without stopping it (a kill, an out-of-memory
         // kill, a power cut: `kill_on_drop` only works on a clean exit) holds the GPU memory and the port;
         // a second one would fail at once and the backend would go on talking to the old one
@@ -669,7 +877,8 @@ impl LlamaRuntime {
             inner.loaded = Some(Loaded {
                 request: request.clone(),
                 args,
-                pid,
+                pid: Some(pid),
+                stop_grace: STOP_GRACE,
                 started: Instant::now(),
                 stop: Some(stop_tx),
                 exited: exited_rx.clone(),
@@ -677,9 +886,155 @@ impl LlamaRuntime {
             inner.state = State::Starting;
         }
         self.publish(ModelStateKind::Loading, Some(request), None);
-        self.clone().monitor(child, pid, stop_rx, exited_tx);
+        self.clone().monitor(child, pid, false, STOP_GRACE, "llama-server".into(), stop_rx, exited_tx);
 
-        match self.wait_ready(exited_rx).await {
+        let base_url = self.config.base_url();
+        let timeout_secs = self.tuning().load_timeout_secs;
+        self.await_process_ready(request, &base_url, "/health", timeout_secs, STOP_GRACE, true, exited_rx).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_managed_process(
+        self: &Arc<Self>,
+        request: &LaunchRequest,
+        engine_name: &str,
+        argv: &[String],
+        working_dir: &Path,
+        env: &std::collections::BTreeMap<String, String>,
+        base_url: &str,
+        health_path: &str,
+        startup_timeout_secs: u64,
+        stop_grace_secs: u64,
+    ) -> Result<Duration, RuntimeErrors> {
+        let Some((program, rest)) = argv.split_first() else {
+            return Err(RuntimeErrors::LoadFailed(format!("engine '{engine_name}' has an empty command")));
+        };
+        if !working_dir.as_os_str().is_empty() && !working_dir.is_dir() {
+            return Err(RuntimeErrors::LoadFailed(format!(
+                "engine '{engine_name}' working_dir '{}' does not exist",
+                working_dir.display()
+            )));
+        }
+
+        self.reset_logs();
+        self.run_before_start().await;
+
+        if let Some(port) = loopback_port(base_url) {
+            if !wait_for_port(port, Duration::from_secs(3)).await {
+                let reason = format!(
+                    "port {port} is already in use by another program, so engine '{engine_name}' cannot start. Stop that program or change the engine's base_url."
+                );
+                lock(&self.inner).state = State::Failed(reason.clone());
+                self.publish(ModelStateKind::Failed, Some(request), Some(reason.clone()));
+                return Err(RuntimeErrors::LoadFailed(reason));
+            }
+        }
+
+        tracing::info!("starting engine '{engine_name}': {} {}", program, rest.join(" "));
+        self.push_log_line(format!("[engine] starting '{engine_name}': {} {}", program, rest.join(" ")));
+
+        let mut command = Command::new(program);
+        command
+            .args(rest)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if !working_dir.as_os_str().is_empty() {
+            command.current_dir(working_dir);
+        }
+        if !env.is_empty() {
+            command.envs(env);
+        }
+        // Spawn in its own process group so multi-process wrappers (e.g. Python -> GPU worker)
+        // receive SIGTERM/SIGKILL together and never leave orphaned processes in VRAM.
+        process::detach(&mut command);
+
+        let mut child = command.spawn().map_err(|e| RuntimeErrors::Spawn(format!("{program}: {e}")))?;
+        let pid = child.id().unwrap_or_default();
+        if let Some(out) = child.stdout.take() {
+            self.clone().pump_logs(out);
+        }
+        if let Some(err) = child.stderr.take() {
+            self.clone().pump_logs(err);
+        }
+
+        let stop_grace = Duration::from_secs(stop_grace_secs.max(1));
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let (exited_tx, exited_rx) = watch::channel(false);
+        {
+            let mut inner = lock(&self.inner);
+            inner.loaded = Some(Loaded {
+                request: request.clone(),
+                args: argv.to_vec(),
+                pid: Some(pid),
+                stop_grace,
+                started: Instant::now(),
+                stop: Some(stop_tx),
+                exited: exited_rx.clone(),
+            });
+            inner.state = State::Starting;
+        }
+        self.publish(ModelStateKind::Loading, Some(request), None);
+        self.clone().monitor(child, pid, true, stop_grace, engine_name.to_string(), stop_rx, exited_tx);
+
+        self.await_process_ready(request, base_url, health_path, startup_timeout_secs, stop_grace, false, exited_rx).await
+    }
+
+    async fn start_external_url(
+        self: &Arc<Self>,
+        request: &LaunchRequest,
+        engine_name: &str,
+        base_url: &str,
+        health_path: &str,
+    ) -> Result<Duration, RuntimeErrors> {
+        self.reset_logs();
+        let started = Instant::now();
+        self.push_log_line(format!("[engine] connecting to external engine '{engine_name}' at {base_url}"));
+        self.publish(ModelStateKind::Loading, Some(request), None);
+
+        if let Err(err) = self.check_health(base_url, health_path).await {
+            let reason = format!("external engine '{engine_name}' at {base_url} is unreachable: {err}");
+            self.push_log_line(format!("[engine] {reason}"));
+            lock(&self.inner).state = State::Failed(reason.clone());
+            self.publish(ModelStateKind::Failed, Some(request), Some(reason.clone()));
+            return Err(RuntimeErrors::LoadFailed(reason));
+        }
+
+        let (_exited_tx, exited_rx) = watch::channel(false);
+        let took = started.elapsed();
+        {
+            let mut inner = lock(&self.inner);
+            inner.loaded = Some(Loaded {
+                request: request.clone(),
+                args: Vec::new(),
+                pid: None,
+                stop_grace: Duration::from_secs(1),
+                started,
+                stop: None,
+                exited: exited_rx,
+            });
+            inner.state = State::Ready;
+            inner.last_activity = Some(Instant::now());
+        }
+        self.push_log_line(format!("[engine] external engine '{engine_name}' ready ({} ms)", took.as_millis()));
+        self.publish(ModelStateKind::Ready, Some(request), None);
+        self.record_load_if_profile(request, took);
+        Ok(took)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn await_process_ready(
+        self: &Arc<Self>,
+        request: &LaunchRequest,
+        base_url: &str,
+        health_path: &str,
+        timeout_secs: u64,
+        stop_grace: Duration,
+        with_memory_hint: bool,
+        exited_rx: watch::Receiver<bool>,
+    ) -> Result<Duration, RuntimeErrors> {
+        match self.wait_ready(base_url, health_path, timeout_secs, request.engine.name(), exited_rx).await {
             Ok(()) => {
                 let took = {
                     let mut inner = lock(&self.inner);
@@ -688,10 +1043,7 @@ impl LlamaRuntime {
                     inner.loaded.as_ref().map(|loaded| loaded.started.elapsed()).unwrap_or_default()
                 };
                 self.publish(ModelStateKind::Ready, Some(request), None);
-                let hook = lock(&self.after_load).clone();
-                if let Some(hook) = hook {
-                    hook(request.profile.model_id, request.profile.id, took.as_millis() as i64);
-                }
+                self.record_load_if_profile(request, took);
                 Ok(took)
             }
             Err(reason) => {
@@ -707,12 +1059,15 @@ impl LlamaRuntime {
                 }
                 // The next load must not start while this process still holds the port
                 if let Some(mut exited) = exited {
-                    let _ = tokio::time::timeout(STOP_GRACE + Duration::from_secs(5), exited.wait_for(|gone| *gone)).await;
+                    let _ = tokio::time::timeout(stop_grace + Duration::from_secs(5), exited.wait_for(|gone| *gone)).await;
                 }
-                // Said before the server's own words: it is what the owner can act on
-                let reason = match memory_hint(&reason, &request.model_file) {
-                    Some(hint) => format!("{hint} The server said: {reason}"),
-                    None => reason,
+                let reason = if with_memory_hint {
+                    match memory_hint(&reason, &request.model_file) {
+                        Some(hint) => format!("{hint} The server said: {reason}"),
+                        None => reason,
+                    }
+                } else {
+                    reason
                 };
                 {
                     let mut inner = lock(&self.inner);
@@ -725,11 +1080,48 @@ impl LlamaRuntime {
         }
     }
 
+    fn reset_logs(&self) {
+        let mut book = lock(&self.logs);
+        book.lines.clear();
+        book.total = 0;
+        book.facts = LoadFacts::default();
+    }
+
+    fn push_log_line(&self, line: String) {
+        let mut book = lock(&self.logs);
+        if book.lines.len() == LOG_CAPACITY {
+            book.lines.pop_front();
+        }
+        book.lines.push_back(line);
+        book.total += 1;
+    }
+
+    async fn run_before_start(&self) {
+        let hook = lock(&self.before_start).clone();
+        if let Some(hook) = hook {
+            hook().await;
+        }
+    }
+
+    fn record_load_if_profile(&self, request: &LaunchRequest, took: Duration) {
+        if request.profile.id <= 0 || request.profile.model_id <= 0 {
+            return;
+        }
+        let hook = lock(&self.after_load).clone();
+        if let Some(hook) = hook {
+            hook(request.profile.model_id, request.profile.id, took.as_millis() as i64);
+        }
+    }
+
     /// Owns the child: waits for it to exit on its own, or stops it when told.
+    #[allow(clippy::too_many_arguments)]
     fn monitor(
         self: Arc<Self>,
         mut child: tokio::process::Child,
         pid: u32,
+        process_group: bool,
+        stop_grace: Duration,
+        label: String,
         stop: tokio::sync::oneshot::Receiver<()>,
         exited: watch::Sender<bool>,
     ) {
@@ -739,10 +1131,17 @@ impl LlamaRuntime {
                 status = child.wait() => status,
                 _ = stop => {
                     asked = true;
-                    terminate(pid);
-                    match tokio::time::timeout(STOP_GRACE, child.wait()).await {
+                    if process_group {
+                        process::terminate_process_tree(pid).await;
+                    } else {
+                        terminate(pid);
+                    }
+                    match tokio::time::timeout(stop_grace, child.wait()).await {
                         Ok(status) => status,
                         Err(_) => {
+                            if process_group {
+                                process::kill_process_tree(pid).await;
+                            }
                             let _ = child.kill().await;
                             child.wait().await
                         }
@@ -757,7 +1156,7 @@ impl LlamaRuntime {
             // It went away on its own: a crash, or the user killed it.
             let (request, was_starting) = {
                 let mut inner = lock(&self.inner);
-                if inner.loaded.as_ref().map(|l| l.pid) != Some(pid) {
+                if inner.loaded.as_ref().and_then(|l| l.pid) != Some(pid) {
                     return;
                 }
                 let request = inner.loaded.take().map(|l| l.request);
@@ -769,26 +1168,51 @@ impl LlamaRuntime {
                 // `wait_ready` reports it with the log tail; nothing to add.
                 return;
             }
-            let reason = format!("llama-server exited unexpectedly ({})", status.map(|s| s.to_string()).unwrap_or_default());
+            let reason = format!("{label} exited unexpectedly ({})", status.map(|s| s.to_string()).unwrap_or_default());
             tracing::warn!("{reason}");
             lock(&self.inner).state = State::Failed(reason.clone());
             self.publish(ModelStateKind::Failed, request.as_ref(), Some(reason));
         });
     }
 
-    async fn wait_ready(&self, mut exited: watch::Receiver<bool>) -> Result<(), String> {
-        let load_timeout_secs = self.tuning().load_timeout_secs;
-        let deadline = Instant::now() + Duration::from_secs(load_timeout_secs);
-        let health = format!("{}/health", self.config.base_url());
+    async fn check_health(&self, base_url: &str, health_path: &str) -> Result<(), String> {
+        let base = base_url.trim_end_matches('/');
+        let path = if health_path.starts_with('/') { health_path } else { "/health" };
+        let primary = format!("{base}{path}");
+        match self.http.get(&primary).timeout(Duration::from_secs(3)).send().await {
+            Ok(resp) if resp.status().is_success() => Ok(()),
+            Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND && path == "/health" => {
+                // Some OpenAI-compatible servers (older vLLM, LM Studio) do not expose `/health`,
+                // only `/v1/models`.
+                let fallback = format!("{base}/v1/models");
+                match self.http.get(&fallback).timeout(Duration::from_secs(3)).send().await {
+                    Ok(r) if r.status().is_success() => Ok(()),
+                    Ok(r) => Err(format!("GET /v1/models returned {}", r.status())),
+                    Err(e) => Err(e.to_string()),
+                }
+            }
+            Ok(resp) => Err(format!("GET {path} returned {}", resp.status())),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    async fn wait_ready(
+        &self,
+        base_url: &str,
+        health_path: &str,
+        timeout_secs: u64,
+        label: &str,
+        mut exited: watch::Receiver<bool>,
+    ) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
         loop {
             if *exited.borrow_and_update() {
-                return Err(self.failure_reason("llama-server exited while loading the model"));
+                return Err(self.failure_reason(&format!("{label} exited while loading the model")));
             }
             if Instant::now() > deadline {
-                return Err(self.failure_reason(&format!("the model didn't finish loading in {load_timeout_secs} seconds")));
+                return Err(self.failure_reason(&format!("{label} didn't become ready in {timeout_secs} seconds")));
             }
-            let ok = self.http.get(&health).timeout(Duration::from_secs(2)).send().await.is_ok_and(|r| r.status().is_success());
-            if ok {
+            if self.check_health(base_url, health_path).await.is_ok() {
                 return Ok(());
             }
             let _ = tokio::time::timeout(Duration::from_millis(300), exited.changed()).await;
@@ -825,8 +1249,8 @@ impl LlamaRuntime {
     fn publish(&self, state: ModelStateKind, request: Option<&LaunchRequest>, detail: Option<String>) {
         self.events.publish(ServerEvent::ModelState {
             state,
-            profile_id: request.map(|r| r.profile.id),
-            model: request.and_then(|r| r.model_file.file_name()).map(|n| n.to_string_lossy().into_owned()),
+            profile_id: request.map(|r| r.profile.id).filter(|&id| id > 0),
+            model: request.and_then(display_model_name),
             detail,
         });
     }
@@ -867,6 +1291,10 @@ impl LlamaRuntime {
                 state: "external".into(),
                 profile_id: None,
                 model: None,
+                engine_id: None,
+                engine_name: Some("External llama.cpp".into()),
+                engine_kind: Some("external_url".into()),
+                base_url: self.config.external_url.clone(),
                 detail: self.config.external_url.clone(),
                 pid: None,
                 uptime_secs: None,
@@ -890,12 +1318,23 @@ impl LlamaRuntime {
         let mut holders: Vec<String> = loaded.map(|l| inner.holds.get(&l.request.profile.id).cloned().unwrap_or_default()).unwrap_or_default();
         holders.sort();
         holders.dedup();
+        let active_url = loaded.map(|l| {
+            l.request
+                .engine
+                .custom_base_url()
+                .map(str::to_string)
+                .unwrap_or_else(|| self.config.base_url())
+        });
         RuntimeStatus {
             state: state.into(),
-            profile_id: loaded.map(|l| l.request.profile.id),
-            model: loaded.and_then(|l| l.request.model_file.file_name()).map(|n| n.to_string_lossy().into_owned()),
+            profile_id: loaded.map(|l| l.request.profile.id).filter(|&id| id > 0),
+            model: loaded.and_then(|l| display_model_name(&l.request)),
+            engine_id: loaded.and_then(|l| l.request.engine.id()),
+            engine_name: loaded.map(|l| l.request.engine.name().to_string()),
+            engine_kind: loaded.map(|l| l.request.engine.kind_str().to_string()),
+            base_url: active_url,
             detail,
-            pid: loaded.map(|l| l.pid),
+            pid: loaded.and_then(|l| l.pid),
             uptime_secs: loaded.map(|l| l.started.elapsed().as_secs()),
             holders,
             queued: inner.waiting,
@@ -987,6 +1426,72 @@ async fn wait_until_gone(pids: &[u32], limit: Duration) -> bool {
             return false;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Expands `{model}`, `{model_file}`, and `{context}` placeholders per argv element (never via a
+/// shell) and appends the launch profile's `extra_args`. Allows a single `managed_process` engine
+/// preset to serve either one fixed model or any number of models and parameter profiles.
+fn expand_managed_args(base: &[String], request: &LaunchRequest, engine_context: Option<u64>) -> Vec<String> {
+    let model = &request.model_name;
+    let model_file = request.model_file.to_string_lossy();
+    let context = request
+        .profile
+        .context_length
+        .map(|c| c.to_string())
+        .or_else(|| engine_context.map(|c| c.to_string()))
+        .unwrap_or_default();
+
+    let mut out: Vec<String> = base
+        .iter()
+        .map(|arg| {
+            let mut s = arg.clone();
+            if !model.is_empty() {
+                s = s.replace("{model}", model);
+            }
+            if !model_file.is_empty() {
+                s = s.replace("{model_file}", &model_file);
+            }
+            if !context.is_empty() {
+                s = s.replace("{context}", &context);
+            }
+            s
+        })
+        .collect();
+
+    if let Some(extra) = split_extra_args(&request.profile.extra_args) {
+        out.extend(extra);
+    }
+    out
+}
+
+/// Human-readable model label for status/events: prefers a custom engine's explicit model name,
+/// then the GGUF file name, then the engine name.
+fn display_model_name(request: &LaunchRequest) -> Option<String> {
+    if let Some(name) = request.engine.wire_model_override() {
+        return Some(name.to_string());
+    }
+    if let Some(file) = request.model_file.file_name() {
+        let name = file.to_string_lossy();
+        if !name.is_empty() {
+            return Some(name.into_owned());
+        }
+    }
+    match &request.engine {
+        EngineSpec::BuiltinLlama => None,
+        _ => Some(request.engine.name().to_string()),
+    }
+}
+
+/// Extracts the TCP port when `base_url` points to loopback (`127.0.0.1`, `localhost`, or `::1`),
+/// so managed local servers can fail fast when their port is already held by another program.
+fn loopback_port(base_url: &str) -> Option<u16> {
+    let url = reqwest::Url::parse(base_url).ok()?;
+    let host = url.host_str()?;
+    if matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]") {
+        url.port_or_known_default()
+    } else {
+        None
     }
 }
 
@@ -1180,6 +1685,7 @@ mod tests {
         LaunchProfile {
             id: 1,
             model_id: 1,
+            engine_id: None,
             name: "default".into(),
             mmproj_file: None,
             mmproj_gpu: true,
@@ -1198,7 +1704,14 @@ mod tests {
     }
 
     fn request(profile: LaunchProfile) -> LaunchRequest {
-        LaunchRequest { profile, model_file: "/models/sub/not-a-gguf.gguf".into(), model_root: "/models".into(), holder: "a".into() }
+        LaunchRequest {
+            profile,
+            model_name: "sub/not-a-gguf.gguf".into(),
+            model_file: "/models/sub/not-a-gguf.gguf".into(),
+            model_root: "/models".into(),
+            engine: EngineSpec::BuiltinLlama,
+            holder: "a".into(),
+        }
     }
 
     #[test]
@@ -1269,5 +1782,174 @@ mod tests {
         assert_eq!(facts.buffers.len(), 2);
         assert_eq!(facts.buffers[0].name, "ROCm0");
         assert_eq!(facts.context_per_slot, Some(32768));
+    }
+
+    #[test]
+    fn loopback_port_detects_local_urls_only() {
+        assert_eq!(loopback_port("http://127.0.0.1:8085"), Some(8085));
+        assert_eq!(loopback_port("http://localhost:8000/v1"), Some(8000));
+        assert_eq!(loopback_port("http://[::1]:9090"), Some(9090));
+        assert_eq!(loopback_port("https://llm.example.com:8085"), None);
+    }
+
+    #[test]
+    fn managed_args_expand_placeholders_and_append_profile_extra_args() {
+        let mut p = profile();
+        p.context_length = Some(65_536);
+        p.extra_args = "--no-vision --config \"fast mode.json\"".into();
+        let req = request(p);
+        let base = vec![
+            "vllm".into(),
+            "serve".into(),
+            "{model}".into(),
+            "--file".into(),
+            "{model_file}".into(),
+            "--max-model-len".into(),
+            "{context}".into(),
+        ];
+        let expanded = expand_managed_args(&base, &req, Some(32_768));
+        assert_eq!(
+            expanded,
+            vec![
+                "vllm",
+                "serve",
+                "sub/not-a-gguf.gguf",
+                "--file",
+                "/models/sub/not-a-gguf.gguf",
+                "--max-model-len",
+                "65536",
+                "--no-vision",
+                "--config",
+                "fast mode.json",
+            ]
+        );
+    }
+
+    #[test]
+    fn display_model_name_prefers_wire_override_then_file_then_engine_name() {
+        let mut req = request(profile());
+        assert_eq!(display_model_name(&req).as_deref(), Some("not-a-gguf.gguf"));
+
+        req.engine = EngineSpec::ManagedProcess {
+            engine_id: 7,
+            engine_name: "Qwen4 Strata".into(),
+            command: vec!["python3".into()],
+            working_dir: PathBuf::new(),
+            env: Default::default(),
+            base_url: "http://127.0.0.1:8085".into(),
+            health_path: "/health".into(),
+            startup_timeout_secs: 30,
+            stop_grace_secs: 5,
+            model_name: "qwen4-35b-a3b-iq2_xxs".into(),
+            context_length: Some(131_072),
+            supports_vision: true,
+        };
+        assert_eq!(display_model_name(&req).as_deref(), Some("qwen4-35b-a3b-iq2_xxs"));
+
+        req.model_file = PathBuf::new();
+        req.engine = EngineSpec::ExternalUrl {
+            engine_id: 8,
+            engine_name: "Remote vLLM".into(),
+            base_url: "https://vllm.local:8000".into(),
+            health_path: "/v1/models".into(),
+            model_name: String::new(),
+            context_length: None,
+            supports_vision: false,
+        };
+        assert_eq!(display_model_name(&req).as_deref(), Some("Remote vLLM"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn managed_process_auto_swaps_and_stop_if_builtin_leaves_custom_running() {
+        // Pick two free ephemeral loopback ports
+        let port_a = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        let port_b = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+
+        let py_server = r#"
+import http.server, json, signal, sys
+port = int(sys.argv[1])
+tag = sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path in ('/health', '/v1/models'):
+            body = json.dumps({'ok': True, 'data': [{'id': tag}]}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.end_headers()
+    def log_message(self, *args): pass
+srv = http.server.ThreadingHTTPServer(('127.0.0.1', port), H)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+srv.serve_forever()
+"#;
+
+        let runtime = LlamaRuntime::new(LlamaCppConfig::default(), Arc::new(EventBus::new()));
+        let spec_a = EngineSpec::ManagedProcess {
+            engine_id: 10,
+            engine_name: "Engine A".into(),
+            command: vec!["python3".into(), "-c".into(), py_server.into(), port_a.to_string(), "model-a".into()],
+            working_dir: PathBuf::new(),
+            env: Default::default(),
+            base_url: format!("http://127.0.0.1:{port_a}"),
+            health_path: "/health".into(),
+            startup_timeout_secs: 15,
+            stop_grace_secs: 5,
+            model_name: "model-a".into(),
+            context_length: Some(32_768),
+            supports_vision: true,
+        };
+        let spec_b = EngineSpec::ManagedProcess {
+            engine_id: 11,
+            engine_name: "Engine B".into(),
+            command: vec!["python3".into(), "-c".into(), py_server.into(), port_b.to_string(), "model-b".into()],
+            working_dir: PathBuf::new(),
+            env: Default::default(),
+            base_url: format!("http://127.0.0.1:{port_b}"),
+            health_path: "/health".into(),
+            startup_timeout_secs: 15,
+            stop_grace_secs: 5,
+            model_name: "model-b".into(),
+            context_length: Some(65_536),
+            supports_vision: false,
+        };
+
+        runtime
+            .load_engine(spec_a.clone(), "owner".into())
+            .await
+            .unwrap_or_else(|e| panic!("load_engine A failed: {:?}", e.message));
+        assert_eq!(runtime.active_base_url(), format!("http://127.0.0.1:{port_a}"));
+        assert_eq!(runtime.active_wire_model("fallback"), "model-a");
+        assert!(!runtime.is_builtin_running());
+
+        // Built-in llama.cpp updater calls stop_if_builtin(): must NOT stop a custom engine!
+        runtime
+            .stop_if_builtin()
+            .await
+            .unwrap_or_else(|e| panic!("stop_if_builtin failed: {:?}", e.message));
+        assert_eq!(runtime.status().state, "ready");
+        assert_eq!(runtime.status().engine_id, Some(10));
+
+        // Probe Engine A
+        let probe = runtime.probe_engine(&format!("http://127.0.0.1:{port_a}"), "/health").await;
+        assert!(probe.reachable);
+        assert_eq!(probe.models, vec!["model-a".to_string()]);
+
+        // Auto-swap to Engine B: stops Engine A cleanly and starts Engine B
+        runtime
+            .load_engine(spec_b.clone(), "owner".into())
+            .await
+            .unwrap_or_else(|e| panic!("load_engine B failed: {:?}", e.message));
+        assert_eq!(runtime.active_base_url(), format!("http://127.0.0.1:{port_b}"));
+        assert_eq!(runtime.active_wire_model("fallback"), "model-b");
+        assert_eq!(runtime.status().engine_id, Some(11));
+        assert!(port_is_free(port_a), "Engine A must be stopped and release its port after swap");
+
+        // Clean shutdown releases Engine B's port too
+        runtime.shutdown().await;
+        assert!(wait_for_port(port_b, Duration::from_secs(3)).await, "Engine B must release its port on shutdown");
     }
 }

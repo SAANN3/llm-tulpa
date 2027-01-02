@@ -39,12 +39,17 @@ pub async fn models(State(state): State<Arc<AppState>>, _auth: AuthUser) -> Resu
         .list(crate::facade::launch::MANAGED_PROVIDER)
         .await?
         .into_iter()
-        .map(|model| ManagedModelOut {
-            profile_ids: profiles.iter().filter(|p| p.model_id == model.id).map(|p| p.id).collect(),
-            file_missing: state.library.is_missing(&model.name),
-            id: model.id,
-            file: model.name,
-            display_name: model.display_name,
+        .map(|model| {
+            let model_profiles: Vec<_> = profiles.iter().filter(|p| p.model_id == model.id).collect();
+            // A model backed by a custom engine doesn't depend on a local .gguf inside `model_dir`.
+            let has_custom_engine = !model_profiles.is_empty() && model_profiles.iter().all(|p| p.engine_id.is_some());
+            ManagedModelOut {
+                profile_ids: model_profiles.into_iter().map(|p| p.id).collect(),
+                file_missing: !has_custom_engine && state.library.is_missing(&model.name),
+                id: model.id,
+                file: model.name,
+                display_name: model.display_name,
+            }
         })
         .collect();
     Ok(Json(ManagedModelsOut { models }))
